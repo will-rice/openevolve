@@ -502,6 +502,8 @@ def _run_iteration(
 
         # Get artifacts
         artifacts = _worker_evaluator.get_pending_artifacts(child_id)
+        if _worker_config.reject_unchanged_metrics and child_metrics == parent.metrics:
+            return _reject(error="Evaluation is identical to the parent's")
 
         # Create child program
         child_program = Program(

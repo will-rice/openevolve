@@ -502,6 +502,9 @@ class Config:
     max_code_length: int = 10000
     # Revert any LLM edits outside the EVOLVE-BLOCK-START/END regions
     enforce_evolve_blocks: bool = False
+    # Discard a child whose evaluation returns exactly its parent's metrics: its edits
+    # changed code that does not change what the evaluator measures
+    reject_unchanged_metrics: bool = False
     diff_pattern: str = r"<<<<<<< SEARCH\n(.*?)=======\n(.*?)>>>>>>> REPLACE"
 
     # Early stopping settings

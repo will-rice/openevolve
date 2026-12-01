@@ -321,3 +321,29 @@ class TestWorkerCountsEvaluatorUsage(_WorkerTestBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestWorkerUnchangedMetrics(_WorkerTestBase):
+    """reject_unchanged_metrics discards a child its evaluation cannot tell from its parent"""
+
+    def test_equal_metrics_are_kept_by_default(self):
+        self.evaluator.evaluate_program.return_value = {"combined_score": 0.5}
+        result = self._run(VALID_BLOCK)
+        self.assertIsNone(result.error)
+        self.assertEqual(result.child_program_dict["metrics"], {"combined_score": 0.5})
+
+    def test_equal_metrics_are_rejected_when_enabled(self):
+        self.config.reject_unchanged_metrics = True
+        self.evaluator.evaluate_program.return_value = {"combined_score": 0.5}
+        result = self._run(VALID_BLOCK)
+        self.assertIsNone(result.child_program_dict)
+        self.assertIn("Evaluation is identical to the parent's", result.error)
+        self.assertEqual(result.parent_id, "parent")
+        self.assertEqual(result.llm_response, VALID_BLOCK)
+        self.evaluator.get_pending_artifacts.assert_called_once()
+
+    def test_changed_metrics_are_kept_when_enabled(self):
+        self.config.reject_unchanged_metrics = True
+        result = self._run(VALID_BLOCK)
+        self.assertIsNone(result.error)
+        self.assertEqual(result.child_program_dict["metrics"], {"combined_score": 1.0})
