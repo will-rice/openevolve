@@ -95,6 +95,10 @@ class LLMModelConfig:
     # GitHub Copilot CLI: run the agent with all tools pre-approved
     allow_all_tools: Optional[bool] = None
 
+    # Codex app-server: the `codex` executable to run, and the directory its turns start in
+    codex_bin: Optional[str] = None
+    cwd: Optional[str] = None
+
     # Manual mode (human-in-the-loop)
     manual_mode: Optional[bool] = None
     _manual_queue_dir: Optional[str] = None

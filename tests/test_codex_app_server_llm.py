@@ -411,6 +411,8 @@ class TestCodexAppServerConfig(unittest.TestCase):
                             "name": "gpt-5.3-codex",
                             "weight": 1.0,
                             "reasoning_effort": "medium",
+                            "codex_bin": "/opt/codex/bin/codex",
+                            "cwd": "/srv/empty",
                         }
                     ],
                 }
@@ -420,6 +422,11 @@ class TestCodexAppServerConfig(unittest.TestCase):
         self.assertEqual(model.provider, "codex_app_server")
         self.assertIsNone(model.api_key)
         self.assertEqual(model.reasoning_effort, "medium")
+        # dacite drops a key the config has no field for, so the provider would fall
+        # back to the `codex` on PATH and the process's own directory
+        llm = CodexAppServerLLM(model)
+        self.assertEqual(llm.codex_bin, "/opt/codex/bin/codex")
+        self.assertEqual(llm.cwd, "/srv/empty")
 
     def test_provider_propagates_from_llm_config(self):
         from openevolve.config import Config
