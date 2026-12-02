@@ -120,11 +120,30 @@ def _choose_evolution_mode(config: Config, iteration: int) -> str:
         return EVOLUTION_MODE_DIFF
     if p >= 1:
         return EVOLUTION_MODE_FULL_REWRITE
-    if config.random_seed is not None:
-        rng = random.Random(f"{config.random_seed}:{iteration}:evolution_mode")
-    else:
-        rng = random.Random()
+    rng = _iteration_rng(config, iteration, "evolution_mode")
     return EVOLUTION_MODE_FULL_REWRITE if rng.random() < p else EVOLUTION_MODE_DIFF
+
+
+def _iteration_rng(config: Config, iteration: int, purpose: str) -> random.Random:
+    """A generator for one draw of an iteration, seeded from random_seed, the iteration and
+    the purpose when random_seed is set, so the draw does not depend on which worker runs the
+    iteration and does not disturb other random draws"""
+    if config.random_seed is not None:
+        return random.Random(f"{config.random_seed}:{iteration}:{purpose}")
+    return random.Random()
+
+
+def _choose_editable_blocks(
+    config: Config, iteration: int, evolution_mode: str
+) -> Optional[List[str]]:
+    """Draw the evolve_block_sets entry whose blocks a diff iteration may edit, uniformly.
+
+    None means every block is editable: no sets are configured, or the iteration is a full
+    rewrite, which is never restricted"""
+    if evolution_mode != EVOLUTION_MODE_DIFF or not config.evolve_block_sets:
+        return None
+    rng = _iteration_rng(config, iteration, "evolve_block_set")
+    return list(rng.choice(config.evolve_block_sets))
 
 
 def _prompt_template_key(evolution_mode: Optional[str]) -> str:
@@ -241,10 +260,13 @@ def _run_iteration_worker(
     """Run a single iteration in a worker process"""
     try:
         evolution_mode = _choose_evolution_mode(_worker_config, iteration)
+        editable_blocks = _choose_editable_blocks(_worker_config, iteration, evolution_mode)
     except Exception as e:
         logger.exception(f"Error choosing evolution mode in worker iteration {iteration}")
         return SerializableResult(error=str(e), iteration=iteration)
-    result = _run_iteration(iteration, db_snapshot, parent_id, inspiration_ids, evolution_mode)
+    result = _run_iteration(
+        iteration, db_snapshot, parent_id, inspiration_ids, evolution_mode, editable_blocks
+    )
     # Recorded on failures too, so parse/compile failure rates can be compared per mode
     result.evolution_mode = evolution_mode
     return result
@@ -256,8 +278,10 @@ def _run_iteration(
     parent_id: str,
     inspiration_ids: List[str],
     evolution_mode: str,
+    editable_blocks: Optional[List[str]],
 ) -> SerializableResult:
-    """Run one iteration, prompting and parsing as `evolution_mode` says"""
+    """Run one iteration, prompting and parsing as `evolution_mode` says, and keeping edits
+    only inside the evolve blocks named in `editable_blocks` (None: every block)"""
     diff_based = evolution_mode == EVOLUTION_MODE_DIFF
     try:
         # Lazy initialization
@@ -336,6 +360,7 @@ def _run_iteration(
             current_changes_description=parent_changes_desc,
             island_id=db_snapshot.get("sampling_island"),
             structured_output=structured_output,
+            editable_blocks=editable_blocks,
         )
 
         iteration_start = time.time()
@@ -512,12 +537,13 @@ def _run_iteration(
                     error="changes_description was not updated or empty, program is discarded"
                 )
 
-            # Revert edits made outside the EVOLVE-BLOCK regions if configured
-            if _worker_config.enforce_evolve_blocks:
+            # Revert diff edits made outside the editable EVOLVE-BLOCK regions if configured;
+            # a full rewrite is a free redesign and is never restricted
+            if _worker_config.enforce_evolve_blocks and diff_based:
                 from openevolve.utils.code_utils import enforce_evolve_blocks
 
                 try:
-                    enforced_code = enforce_evolve_blocks(parent.code, child_code)
+                    enforced_code = enforce_evolve_blocks(parent.code, child_code, editable_blocks)
                 except ValueError as exc:
                     return _reject(error=str(exc))
                 if enforced_code != child_code:
@@ -526,7 +552,10 @@ def _run_iteration(
                     )
                     child_code = enforced_code
                     if child_code == parent.code:
-                        return _reject(error="All edits were outside the EVOLVE-BLOCK regions")
+                        return _reject(
+                            error="All edits were outside the EVOLVE-BLOCK regions"
+                            + (f" named {editable_blocks}" if editable_blocks else "")
+                        )
 
             # Check code length
             if len(child_code) > _worker_config.max_code_length:
@@ -596,6 +625,7 @@ def _run_iteration(
                 "island": parent_island,
                 "token_usage": token_usage,
                 "evolution_mode": evolution_mode,
+                "editable_blocks": editable_blocks,
                 "llm_model": getattr(_worker_llm_ensemble, "last_model", None),
             },
         )
@@ -1084,6 +1114,7 @@ class ProcessParallelController:
                                     "changes": child_program.metadata.get("changes", ""),
                                     "token_usage": result.token_usage,
                                     "evolution_mode": result.evolution_mode,
+                                    "editable_blocks": child_program.metadata["editable_blocks"],
                                     "llm_model": child_program.metadata.get("llm_model"),
                                 },
                             )

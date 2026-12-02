@@ -3,28 +3,33 @@ Utilities for code parsing, diffing, and manipulation
 """
 
 import re
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 _STANDARD_DIFF_PATTERN = r"<<<<<<< SEARCH\n(.*?)=======\n(.*?)>>>>>>> REPLACE"
 _STANDARD_DIFF_MARKER = re.compile(
     r"^[ \t]*(<<<<<<< SEARCH|=======|>>>>>>> REPLACE)[ \t]*\r?$", re.MULTILINE
 )
 
+EVOLVE_BLOCK_NAME = r"[A-Za-z0-9_]+"
 # A marker line starts with any comment syntax (#, //, /*, --, %, <!--, ...)
-# followed by the marker token, so evolve blocks work in any language.
-_EVOLVE_MARKER = re.compile(r"^\W*EVOLVE-BLOCK-(START|END)\b")
+# followed by the marker token, so evolve blocks work in any language. A name
+# may follow the token when nothing but a comment closer follows it.
+_EVOLVE_MARKER = re.compile(
+    r"^\W*EVOLVE-BLOCK-(START|END)\b"
+    rf"(?:[ \t]+({EVOLVE_BLOCK_NAME})(?=[ \t]*(?:\*/|-->)?[ \t]*\r?$))?"
+)
 
 
-def _evolve_marker(line: str) -> Optional[str]:
-    """Return "START" or "END" if the line is an evolve block marker"""
+def _evolve_marker(line: str) -> Optional[Tuple[str, Optional[str]]]:
+    """Return ("START" or "END", block name or None) if the line is an evolve block marker"""
     match = _EVOLVE_MARKER.match(line)
     if match:
-        return match.group(1)
+        return match.group(1), match.group(2)
     # Also accept a trailing Python-style marker comment, as before
     if "# EVOLVE-BLOCK-START" in line:
-        return "START"
+        return "START", None
     if "# EVOLVE-BLOCK-END" in line:
-        return "END"
+        return "END", None
     return None
 
 
@@ -47,11 +52,12 @@ def parse_evolve_blocks(code: str) -> List[Tuple[int, int, str]]:
 
     for i, line in enumerate(lines):
         marker = _evolve_marker(line)
-        if marker == "START":
+        kind = marker[0] if marker else None
+        if kind == "START":
             in_block = True
             start_line = i
             block_content = []
-        elif marker == "END" and in_block:
+        elif kind == "END" and in_block:
             in_block = False
             blocks.append((start_line, i, "\n".join(block_content)))
         elif in_block:
@@ -60,75 +66,119 @@ def parse_evolve_blocks(code: str) -> List[Tuple[int, int, str]]:
     return blocks
 
 
-def _split_evolve_regions(code: str) -> Optional[Tuple[List[List[str]], List[List[str]]]]:
+def _split_evolve_regions(
+    code: str,
+) -> Tuple[List[List[str]], List[List[str]], List[Optional[str]]]:
     """
     Split code into the lines outside and inside evolve blocks
 
-    Returns (outside, blocks) where outside has one more segment than blocks and
-    includes the marker lines, or None if the markers are nested or unmatched.
+    Returns:
+        (outside, blocks, names): outside has one more segment than blocks and
+        includes the marker lines; names[i] is the name on block i's markers, or
+        None for unnamed markers.
+
+    Raises:
+        ValueError: a marker is unmatched, nested, or an END's name differs from
+            its START's.
     """
     lines = code.split("\n")
     outside: List[List[str]] = []
     blocks: List[List[str]] = []
+    names: List[Optional[str]] = []
     segment_start = 0
     open_line: Optional[int] = None
 
     for i, line in enumerate(lines):
         marker = _evolve_marker(line)
-        if marker == "START":
+        if marker is None:
+            continue
+        kind, name = marker
+        if kind == "START":
             if open_line is not None:
-                return None
+                raise ValueError(
+                    f"EVOLVE-BLOCK-START on line {i + 1} is nested in the block opened "
+                    f"on line {open_line + 1}"
+                )
             outside.append(lines[segment_start : i + 1])
             open_line = i
-        elif marker == "END":
+            names.append(name)
+        else:
             if open_line is None:
-                return None
+                raise ValueError(f"EVOLVE-BLOCK-END on line {i + 1} has no EVOLVE-BLOCK-START")
+            if name != names[-1]:
+                raise ValueError(
+                    f"EVOLVE-BLOCK-END {name or '(unnamed)'} on line {i + 1} does not match "
+                    f"EVOLVE-BLOCK-START {names[-1] or '(unnamed)'} on line {open_line + 1}"
+                )
             blocks.append(lines[open_line + 1 : i])
             segment_start = i
             open_line = None
 
     if open_line is not None:
-        return None
+        raise ValueError(f"EVOLVE-BLOCK-START on line {open_line + 1} has no EVOLVE-BLOCK-END")
     outside.append(lines[segment_start:])
-    return outside, blocks
+    return outside, blocks, names
 
 
-def enforce_evolve_blocks(original_code: str, new_code: str) -> str:
+def enforce_evolve_blocks(
+    original_code: str, new_code: str, editable: Optional[Sequence[str]] = None
+) -> str:
     """
-    Keep everything outside the evolve blocks identical to the original code
+    Keep everything outside the editable evolve blocks identical to the original code
 
-    The evolve block contents of new_code are placed back into the original
-    code, so edits made outside the blocks are reverted. If the original code
-    has no well-formed evolve blocks, new_code is returned unchanged.
+    The contents of new_code's editable evolve blocks are placed back into the
+    original code, so edits made elsewhere are reverted. If the original code has
+    no evolve blocks and editable is None, new_code is returned unchanged.
 
     Args:
         original_code: Code whose evolve block markers define the editable regions
         new_code: Code proposed by the LLM
+        editable: Names of the blocks whose edits are kept (a name may label several
+            blocks); None keeps the edits of every block
 
     Returns:
-        new_code with every region outside the evolve blocks restored
+        new_code with every region outside the editable blocks restored
 
     Raises:
-        ValueError: new_code does not keep the same number of well-formed
-            evolve blocks, so its edits cannot be mapped back.
+        ValueError: original_code's markers are malformed, editable names a block
+            original_code lacks, or new_code does not keep original_code's
+            well-formed evolve blocks with the same names in the same order, so its
+            edits cannot be mapped back.
     """
-    original = _split_evolve_regions(original_code)
-    if original is None or not original[1]:
+    try:
+        outside, original_blocks, names = _split_evolve_regions(original_code)
+    except ValueError as exc:
+        raise ValueError(f"The parent program's EVOLVE-BLOCK markers are malformed: {exc}") from exc
+    if editable is not None:
+        missing = sorted(set(editable) - set(names))
+        if missing:
+            raise ValueError(
+                f"The drawn evolve block set {list(editable)} names block(s) {missing} that "
+                f"the parent program lacks; its evolve blocks are {names}"
+            )
+    if not original_blocks:
         return new_code
 
-    proposed = _split_evolve_regions(new_code)
-    if proposed is None or len(proposed[1]) != len(original[1]):
+    expected = (
+        f"expected {len(names)} evolve block(s)"
+        if not any(names)
+        else f"expected {len(names)} evolve block(s) named {names}"
+    )
+    try:
+        _, proposed_blocks, proposed_names = _split_evolve_regions(new_code)
+    except ValueError as exc:
         raise ValueError(
-            "EVOLVE-BLOCK markers were changed or removed; "
-            f"expected {len(original[1])} evolve block(s)"
-        )
+            f"EVOLVE-BLOCK markers were changed or removed ({exc}); {expected}"
+        ) from exc
+    if proposed_names != names:
+        raise ValueError(f"EVOLVE-BLOCK markers were changed or removed; {expected}")
 
-    outside, _ = original
-    _, blocks = proposed
     result: List[str] = []
-    for segment, block in zip(outside, blocks):
+    for segment, original_block, proposed_block, name in zip(
+        outside, original_blocks, proposed_blocks, names
+    ):
         result.extend(segment)
-        result.extend(block)
+        result.extend(proposed_block if editable is None or name in editable else original_block)
     result.extend(outside[-1])
     return "\n".join(result)
 

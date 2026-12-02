@@ -6,6 +6,7 @@ import unittest
 
 from openevolve.utils.code_utils import (
     _format_block_lines,
+    _split_evolve_regions,
     apply_diff,
     apply_diff_blocks,
     enforce_evolve_blocks,
@@ -513,14 +514,128 @@ class TestEnforceEvolveBlocks(unittest.TestCase):
         parent = "x = 1\n"
         self.assertEqual(enforce_evolve_blocks(parent, "y = 2\n"), "y = 2\n")
 
-    def test_parent_with_malformed_blocks_is_not_enforced(self):
+    def test_parent_with_malformed_blocks_raises(self):
         parent = "# EVOLVE-BLOCK-START\nx = 1\n"
-        self.assertEqual(enforce_evolve_blocks(parent, "y = 2\n"), "y = 2\n")
+        with self.assertRaisesRegex(ValueError, "parent program's EVOLVE-BLOCK markers"):
+            enforce_evolve_blocks(parent, "y = 2\n")
 
     def test_idempotent(self):
         child = self.PARENT.replace("return 1", "return 2").replace("return 0", "return 9")
         once = enforce_evolve_blocks(self.PARENT, child)
         self.assertEqual(enforce_evolve_blocks(self.PARENT, once), once)
+
+
+class TestNamedEvolveBlocks(unittest.TestCase):
+    """Named markers let a diff iteration edit only a chosen set of blocks"""
+
+    PARENT = (
+        "import os\n"
+        "# EVOLVE-BLOCK-START MAIN\n"
+        "main = 1\n"
+        "# EVOLVE-BLOCK-END MAIN\n"
+        "glue = 1\n"
+        "// EVOLVE-BLOCK-START END\n"
+        "end = 1\n"
+        "// EVOLVE-BLOCK-END END\n"
+        "/* EVOLVE-BLOCK-START MAIN */\n"
+        "main2 = 1\n"
+        "/* EVOLVE-BLOCK-END MAIN */\n"
+        "tail = 1"
+    )
+
+    def _edit_everything(self):
+        return self.PARENT.replace("= 1", "= 2")
+
+    def test_named_markers_parse(self):
+        _, blocks, names = _split_evolve_regions(self.PARENT)
+        self.assertEqual(names, ["MAIN", "END", "MAIN"])
+        self.assertEqual(blocks, [["main = 1"], ["end = 1"], ["main2 = 1"]])
+        self.assertEqual(
+            [content for _, _, content in parse_evolve_blocks(self.PARENT)],
+            ["main = 1", "end = 1", "main2 = 1"],
+        )
+
+    def test_unnamed_markers_and_trailing_text(self):
+        for start in [
+            "# EVOLVE-BLOCK-START",
+            "# EVOLVE-BLOCK-START  ",
+            "/* EVOLVE-BLOCK-START */",
+            "# EVOLVE-BLOCK-START the block to evolve",
+            "x = 0  # EVOLVE-BLOCK-START",
+        ]:
+            with self.subTest(start=start):
+                _, _, names = _split_evolve_regions(f"{start}\nb\n# EVOLVE-BLOCK-END")
+                self.assertEqual(names, [None])
+
+    def test_set_keeps_its_blocks_and_restores_the_rest(self):
+        child = "import sys\n" + self._edit_everything().split("\n", 1)[1]
+        expected = self.PARENT.replace("main = 1", "main = 2").replace("main2 = 1", "main2 = 2")
+        self.assertEqual(enforce_evolve_blocks(self.PARENT, child, ["MAIN"]), expected)
+
+    def test_coupled_set(self):
+        expected = (
+            self.PARENT.replace("main = 1", "main = 2")
+            .replace("main2 = 1", "main2 = 2")
+            .replace("end = 1", "end = 2")
+        )
+        self.assertEqual(
+            enforce_evolve_blocks(self.PARENT, self._edit_everything(), ["MAIN", "END"]),
+            expected,
+        )
+
+    def test_no_set_keeps_every_block(self):
+        expected = self.PARENT.replace("main = 1", "main = 2").replace("main2 = 1", "main2 = 2")
+        expected = expected.replace("end = 1", "end = 2")
+        self.assertEqual(enforce_evolve_blocks(self.PARENT, self._edit_everything()), expected)
+
+    def test_renamed_block_raises(self):
+        child = self.PARENT.replace("START END", "START TAIL").replace("END END", "END TAIL")
+        with self.assertRaisesRegex(ValueError, "named \\['MAIN', 'END', 'MAIN'\\]"):
+            enforce_evolve_blocks(self.PARENT, child, ["MAIN"])
+
+    def test_missing_block_raises(self):
+        child = self.PARENT.replace(
+            "// EVOLVE-BLOCK-START END\nend = 1\n// EVOLVE-BLOCK-END END\n", ""
+        )
+        with self.assertRaisesRegex(ValueError, "EVOLVE-BLOCK markers were changed or removed"):
+            enforce_evolve_blocks(self.PARENT, child, ["MAIN"])
+
+    def test_reordered_blocks_raise(self):
+        parent = "# EVOLVE-BLOCK-START A\na\n# EVOLVE-BLOCK-END A\n# EVOLVE-BLOCK-START B\nb\n# EVOLVE-BLOCK-END B"
+        child = "# EVOLVE-BLOCK-START B\nb\n# EVOLVE-BLOCK-END B\n# EVOLVE-BLOCK-START A\na\n# EVOLVE-BLOCK-END A"
+        with self.assertRaises(ValueError):
+            enforce_evolve_blocks(parent, child, ["A"])
+
+    def test_set_naming_a_block_the_parent_lacks_raises(self):
+        with self.assertRaisesRegex(ValueError, "names block\\(s\\) \\['TAIL'\\]"):
+            enforce_evolve_blocks(self.PARENT, self._edit_everything(), ["MAIN", "TAIL"])
+
+    def test_set_on_parent_without_blocks_raises(self):
+        with self.assertRaisesRegex(ValueError, "the parent program lacks"):
+            enforce_evolve_blocks("x = 1", "x = 2", ["MAIN"])
+
+    def test_malformed_markers_raise(self):
+        cases = {
+            "unmatched end": ("a\n# EVOLVE-BLOCK-END\n", "line 2 has no EVOLVE-BLOCK-START"),
+            "unclosed start": ("# EVOLVE-BLOCK-START A\na\n", "line 1 has no EVOLVE-BLOCK-END"),
+            "nested": (
+                "# EVOLVE-BLOCK-START A\n# EVOLVE-BLOCK-START B\n# EVOLVE-BLOCK-END B\n"
+                "# EVOLVE-BLOCK-END A",
+                "line 2 is nested in the block opened on line 1",
+            ),
+            "mismatched names": (
+                "# EVOLVE-BLOCK-START A\na\n# EVOLVE-BLOCK-END B",
+                "EVOLVE-BLOCK-END B on line 3 does not match EVOLVE-BLOCK-START A on line 1",
+            ),
+            "named start, unnamed end": (
+                "# EVOLVE-BLOCK-START A\na\n# EVOLVE-BLOCK-END",
+                "EVOLVE-BLOCK-END \\(unnamed\\) on line 3 does not match",
+            ),
+        }
+        for case, (code, message) in cases.items():
+            with self.subTest(case=case):
+                with self.assertRaisesRegex(ValueError, message):
+                    _split_evolve_regions(code)
 
 
 class TestFormatDiffSummary(unittest.TestCase):

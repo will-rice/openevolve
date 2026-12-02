@@ -73,12 +73,33 @@ openevolve-run initial_program.py evaluator.py \
 ```yaml
 diff_based_evolution: true      # SEARCH/REPLACE diffs; false asks for a full rewrite every iteration
 full_rewrite_probability: 0.2    # With diffs on, chance an iteration asks for a full rewrite instead
-enforce_evolve_blocks: true      # Revert edits outside the EVOLVE-BLOCK-START/END markers
+enforce_evolve_blocks: true      # Revert a diff's edits outside the EVOLVE-BLOCK-START/END markers
+evolve_block_sets:               # Optional: each diff iteration may edit only one drawn set
+  - [MAIN]
+  - [MAIN, END]
 
 evolution_trace:
   enabled: true
   include_failures: true         # Also log failed iterations to <trace name>_failures.jsonl
 ```
+
+`enforce_evolve_blocks` applies to diff iterations only. A full rewrite is a free redesign
+and is never restricted, so it may move or drop the markers; upstream OpenEvolve also
+enforced the blocks on rewrites. A diff that removes, renames, reorders or adds blocks is
+rejected, as are a parent program with malformed markers (unmatched, nested, or an END
+whose name differs from its START's).
+
+Markers may carry a name, `# EVOLVE-BLOCK-START MAIN` ... `# EVOLVE-BLOCK-END MAIN`
+(`[A-Za-z0-9_]+`; several blocks may share one). With `evolve_block_sets`, each diff
+iteration draws one set uniformly (seeded from `random_seed` and the iteration), keeps the
+model's edits only inside the blocks named in it, and restores every other block and
+everything outside the blocks from the parent. The default diff templates tell the model
+its set through the `{editable_blocks}` placeholder, e.g. "This request may change only the
+code inside the EVOLVE-BLOCK regions named MAIN and END; changes anywhere else are
+discarded." (the `editable_blocks` fragment); a `template_dir` template can place the same
+placeholder, which renders empty when no sets are configured. A drawn set naming a block the
+parent lacks rejects the iteration. The set is saved as `metadata["editable_blocks"]` on each
+program and in the evolution trace.
 
 ### Structured replies
 

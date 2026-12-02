@@ -52,6 +52,7 @@ def _child(iteration, parent_id):
                 "island": 0,
                 "parent_metrics": {"combined_score": 0.25},
                 "evolution_mode": "full_rewrite",
+                "editable_blocks": None,
             },
         },
         parent_id=parent_id,

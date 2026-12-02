@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union
 import dacite
 import yaml
 
+from openevolve.utils.code_utils import EVOLVE_BLOCK_NAME
+
 if TYPE_CHECKING:
     from openevolve.llm.base import LLMInterface
 
@@ -504,8 +506,15 @@ class Config:
     # of SEARCH/REPLACE diffs (issue #116). 0.0 keeps every iteration diff-based
     full_rewrite_probability: float = 0.0
     max_code_length: int = 10000
-    # Revert any LLM edits outside the EVOLVE-BLOCK-START/END regions
+    # Revert a diff iteration's edits outside the EVOLVE-BLOCK-START/END regions. Full
+    # rewrites are never restricted (upstream OpenEvolve enforced them too): a rewrite is a free
+    # redesign
     enforce_evolve_blocks: bool = False
+    # Sets of evolve block names (`# EVOLVE-BLOCK-START <name>`). Each diff iteration draws one
+    # set uniformly, is told its names in the prompt ({editable_blocks}), and keeps edits only
+    # inside the blocks with those names. Empty: every block is editable. Needs
+    # enforce_evolve_blocks
+    evolve_block_sets: List[List[str]] = field(default_factory=list)
     # Discard a child whose evaluation returns exactly its parent's metrics: its edits
     # changed code that does not change what the evaluator measures
     reject_unchanged_metrics: bool = False
@@ -627,8 +636,8 @@ class Config:
 
     def validate_evolution_mode(self) -> None:
         """Check that diff_based_evolution, full_rewrite_probability,
-        prompt.programs_as_changes_description and llm.structured_output agree, and that
-        code_check_retries is a non-negative count"""
+        prompt.programs_as_changes_description, llm.structured_output and evolve_block_sets
+        agree, and that code_check_retries is a non-negative count"""
         retries = self.code_check_retries
         if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
             raise ValueError(f"code_check_retries must be an integer >= 0, got {retries!r}")
@@ -640,6 +649,21 @@ class Config:
                 "full_rewrite_probability only applies when diff_based_evolution=true "
                 "(diff_based_evolution=false already makes every iteration a full rewrite)"
             )
+        if self.evolve_block_sets:
+            if not self.enforce_evolve_blocks or not self.diff_based_evolution:
+                raise ValueError(
+                    "evolve_block_sets needs enforce_evolve_blocks=true and "
+                    "diff_based_evolution=true (only diff iterations are restricted to a set)"
+                )
+            for block_set in self.evolve_block_sets:
+                if not block_set or not all(
+                    isinstance(name, str) and re.fullmatch(EVOLVE_BLOCK_NAME, name)
+                    for name in block_set
+                ):
+                    raise ValueError(
+                        "each evolve_block_sets entry must be a non-empty list of block names "
+                        f"matching {EVOLVE_BLOCK_NAME}, got {block_set!r}"
+                    )
         # A structured rewrite reply carries the program and the changes description as two
         # required fields, so only a plain-text rewrite can fail to update both together
         text_models = [model.name for model in self.llm.models if not model.structured_output]

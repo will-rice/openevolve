@@ -66,6 +66,7 @@ class PromptSampler:
         current_changes_description: Optional[str] = None,
         island_id: Optional[int] = None,
         structured_output: bool = False,
+        editable_blocks: Optional[List[str]] = None,
         **kwargs: Any,
     ) -> Dict[str, str]:
         """
@@ -86,6 +87,8 @@ class PromptSampler:
             island_id: Island receiving the child program
             structured_output: Whether the reply is a structured object (llm.structured_output)
                 rather than SEARCH/REPLACE text; selects the structured_* default templates
+            editable_blocks: Names of the evolve blocks this iteration may edit, rendered
+                into the {editable_blocks} placeholder; None renders it empty
             **kwargs: Additional keys to replace in the user prompt
 
         Returns:
@@ -168,6 +171,17 @@ class PromptSampler:
         fitness_score = get_fitness_score(program_metrics, feature_dimensions)
         feature_coords = format_feature_coordinates(program_metrics, feature_dimensions)
 
+        editable_blocks_text = ""
+        if editable_blocks:
+            names = (
+                editable_blocks[0]
+                if len(editable_blocks) == 1
+                else f"{', '.join(editable_blocks[:-1])} and {editable_blocks[-1]}"
+            )
+            editable_blocks_text = self.template_manager.get_fragment(
+                "editable_blocks", blocks=names
+            )
+
         # Format the final user message
         user_message = user_template.format(
             metrics=metrics_str,
@@ -179,6 +193,7 @@ class PromptSampler:
             current_program=current_program,
             language=language,
             artifacts=artifacts_section,
+            editable_blocks=editable_blocks_text,
             **kwargs,
         )
 

@@ -51,6 +51,7 @@ class TestWorkerConfigSerialization(unittest.TestCase):
         self.config.full_rewrite_probability = 0.25
         self.config.max_code_length = 1234
         self.config.enforce_evolve_blocks = True
+        self.config.evolve_block_sets = [["MAIN"], ["MAIN", "END"]]
         self.config.reject_unchanged_metrics = True
         self.config.reject_failed_evaluations = True
         self.config.code_check_retries = 3

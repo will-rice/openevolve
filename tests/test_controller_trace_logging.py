@@ -46,6 +46,7 @@ def _child(iteration, parent_id):
                 "changes": "test",
                 "island": 0,
                 "parent_metrics": {"combined_score": 0.25},
+                "editable_blocks": ["MAIN"],
             },
         },
         parent_id=parent_id,
@@ -119,6 +120,8 @@ class TestControllerTraceLogging(unittest.TestCase):
         self.assertEqual(traced[1]["parent_metrics"], {"combined_score": 0.25})
         # A parent still in the archive is traced from the archive, as before
         self.assertEqual(traced[2]["parent_metrics"], {"combined_score": 0.5})
+        # The evolve block set the worker drew for the iteration
+        self.assertEqual(traced[2]["metadata"]["editable_blocks"], ["MAIN"])
 
 
 if __name__ == "__main__":

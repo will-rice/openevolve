@@ -5,7 +5,9 @@ when configured.
 """
 
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 os.environ.setdefault("OPENAI_API_KEY", "test")
@@ -13,6 +15,7 @@ os.environ.setdefault("OPENAI_API_KEY", "test")
 from openevolve import process_parallel as process_parallel_module
 from openevolve.config import Config, LLMModelConfig
 from openevolve.database import Program
+from openevolve.prompt.sampler import PromptSampler
 
 PARENT_CODE = "x = 1\ny = 1"
 VALID_BLOCK = "<<<<<<< SEARCH\nx = 1\n=======\nx = 2\n>>>>>>> REPLACE\n"
@@ -25,6 +28,7 @@ class _WorkerTestBase(unittest.TestCase):
     """Run _run_iteration_worker with mocked LLM, prompt sampler and evaluator"""
 
     parent_code = PARENT_CODE
+    iteration = 3
 
     def setUp(self):
         self.config = Config()
@@ -73,12 +77,14 @@ class _WorkerTestBase(unittest.TestCase):
             _worker_prompt_sampler=self.sampler,
             _worker_evaluator=self.evaluator,
         ):
-            return process_parallel_module._run_iteration_worker(3, self.snapshot, "parent", [])
+            return process_parallel_module._run_iteration_worker(
+                self.iteration, self.snapshot, "parent", []
+            )
 
     def assert_rejected(self, result, message):
         self.assertIsNone(result.child_program_dict)
         self.assertIn(message, result.error)
-        self.assertEqual(result.iteration, 3)
+        self.assertEqual(result.iteration, self.iteration)
         self.assertEqual(result.token_usage, USAGE)
         # Kept so failed iterations can be inspected (evolution_trace.include_failures)
         self.assertEqual(result.llm_response, self.llm_response)
@@ -289,14 +295,13 @@ class TestWorkerEnforceEvolveBlocks(_WorkerTestBase):
         result = self._run(_diff("# EVOLVE-BLOCK-END", "# the end"))
         self.assert_rejected(result, "EVOLVE-BLOCK markers were changed or removed")
 
-    def test_full_rewrite_outside_edits_are_reverted(self):
+    def test_full_rewrite_is_not_enforced(self):
+        # A rewrite is a free redesign: edits outside the blocks stay, markers may go
         self.config.diff_based_evolution = False
-        rewrite = "import os, sys\n" + BLOCK_PARENT.split("\n", 1)[1].replace(
-            "return 1", "return 2"
-        ).replace("return 0", "return 999")
+        rewrite = "import os, sys\ndef solve():\n    return 2\ndef reward():\n    return 999"
         result = self._run(f"```python\n{rewrite}\n```")
         self.assertIsNone(result.error)
-        self.assertEqual(self.evaluated_code(), BLOCK_PARENT.replace("return 1", "return 2"))
+        self.assertEqual(self.evaluated_code(), rewrite)
 
     def test_config_loads_from_dict(self):
         config = Config.from_dict({"enforce_evolve_blocks": True})
@@ -481,3 +486,192 @@ class TestWorkerCodeCheck(_WorkerTestBase):
         self.assert_retry_messages(
             self.llm.generate_with_context.await_args.kwargs["messages"], first
         )
+
+
+SETS_PARENT = (
+    "import os\n"
+    "# EVOLVE-BLOCK-START MAIN\n"
+    "main = 1\n"
+    "# EVOLVE-BLOCK-END MAIN\n"
+    "glue = 1\n"
+    "# EVOLVE-BLOCK-START END\n"
+    "end = 1\n"
+    "# EVOLVE-BLOCK-END END"
+)
+EDIT_ALL = (
+    _diff("main = 1", "main = 2") + _diff("end = 1", "end = 2") + _diff("glue = 1", "glue = 2")
+)
+MAIN_SENTENCE = (
+    "This request may change only the code inside the EVOLVE-BLOCK regions named MAIN; "
+    "changes anywhere else are discarded."
+)
+
+
+class TestWorkerEvolveBlockSets(_WorkerTestBase):
+    """evolve_block_sets restricts each diff iteration to one drawn set of named blocks,
+    and the prompt names the same set"""
+
+    parent_code = SETS_PARENT
+
+    def setUp(self):
+        super().setUp()
+        self.config.enforce_evolve_blocks = True
+        self.config.evolve_block_sets = [["MAIN"], ["END"], ["MAIN", "END"]]
+        self.sampler = PromptSampler(self.config.prompt)
+
+    def test_prompt_and_enforcement_use_the_drawn_set(self):
+        drawn = set()
+        for iteration in range(12):
+            with self.subTest(iteration=iteration):
+                self.iteration = iteration
+                self.evaluator.evaluate_program.reset_mock()
+                result = self._run(EDIT_ALL)
+                self.assertIsNone(result.error)
+                editable = result.child_program_dict["metadata"]["editable_blocks"]
+                self.assertEqual(
+                    editable,
+                    process_parallel_module._choose_editable_blocks(self.config, iteration, "diff"),
+                )
+                drawn.add(tuple(editable))
+                self.assertIn(
+                    f"inside the EVOLVE-BLOCK regions named {' and '.join(editable)};",
+                    result.prompt["user"],
+                )
+                expected = SETS_PARENT
+                for name in editable:
+                    expected = expected.replace(f"{name.lower()} = 1", f"{name.lower()} = 2")
+                self.assertEqual(self.evaluated_code(), expected)
+        self.assertEqual(drawn, {("MAIN",), ("END",), ("MAIN", "END")})
+
+    def test_code_check_retry_keeps_the_drawn_set(self):
+        self.config.evolve_block_sets = [["MAIN"]]
+        self.evaluator.check_program.side_effect = ["lint error", ""]
+        retry = _diff("main = 1", "main = 3") + _diff("end = 1", "end = 3")
+        result = self._run(retry, llm_error=[EDIT_ALL, retry])
+        self.assertIsNone(result.error)
+        self.assertIn(MAIN_SENTENCE, result.prompt["user"])
+        self.assertEqual(self.evaluated_code(), SETS_PARENT.replace("main = 1", "main = 3"))
+
+    def test_edits_only_outside_the_set_are_rejected(self):
+        self.config.evolve_block_sets = [["MAIN"]]
+        result = self._run(_diff("end = 1", "end = 2"))
+        self.assertIn(
+            "All edits were outside the EVOLVE-BLOCK regions named ['MAIN']", result.error
+        )
+        self.evaluator.evaluate_program.assert_not_called()
+
+    def test_renamed_block_is_rejected(self):
+        result = self._run(_diff("# EVOLVE-BLOCK-END END", "# EVOLVE-BLOCK-END TAIL"))
+        self.assertIn("EVOLVE-BLOCK markers were changed or removed", result.error)
+        self.evaluator.evaluate_program.assert_not_called()
+
+    def test_set_naming_a_missing_block_is_rejected(self):
+        self.config.evolve_block_sets = [["TAIL"]]
+        result = self._run(EDIT_ALL)
+        self.assertIn("names block(s) ['TAIL'] that the parent program lacks", result.error)
+        self.evaluator.evaluate_program.assert_not_called()
+
+    def test_full_rewrite_is_not_restricted(self):
+        self.config.diff_based_evolution = False
+        rewrite = "main = 9\nend = 9"
+        result = self._run(f"```python\n{rewrite}\n```")
+        self.assertIsNone(result.error)
+        self.assertEqual(self.evaluated_code(), rewrite)
+        self.assertIsNone(result.child_program_dict["metadata"]["editable_blocks"])
+        self.assertNotIn("EVOLVE-BLOCK regions named", result.prompt["user"])
+
+    def test_without_sets_every_block_is_editable_and_the_prompt_reads_as_before(self):
+        self.config.evolve_block_sets = []
+        result = self._run(EDIT_ALL)
+        self.assertIsNone(result.error)
+        self.assertIsNone(result.child_program_dict["metadata"]["editable_blocks"])
+        self.assertEqual(
+            self.evaluated_code(),
+            SETS_PARENT.replace("main = 1", "main = 2").replace("end = 1", "end = 2"),
+        )
+        self.assertIn(
+            "features are valuable.\n\nYou MUST use the exact SEARCH/REPLACE",
+            result.prompt["user"],
+        )
+
+    def test_seeded_draw_is_reproducible(self):
+        draws = [
+            [
+                process_parallel_module._choose_editable_blocks(self.config, i, "diff")
+                for i in range(20)
+            ]
+            for _ in range(2)
+        ]
+        self.assertEqual(draws[0], draws[1])
+        self.config.random_seed = 7
+        reseeded = [
+            process_parallel_module._choose_editable_blocks(self.config, i, "diff")
+            for i in range(20)
+        ]
+        self.assertNotEqual(draws[0], reseeded)
+        self.assertIsNone(
+            process_parallel_module._choose_editable_blocks(self.config, 0, "full_rewrite")
+        )
+
+
+class TestEditableBlocksPrompt(unittest.TestCase):
+    """The {editable_blocks} placeholder in default and template_dir templates"""
+
+    def test_structured_template_names_the_set(self):
+        user = PromptSampler(Config().prompt).build_prompt(
+            current_program="x = 1",
+            structured_output=True,
+            editable_blocks=["A", "B", "C"],
+        )["user"]
+        self.assertIn(
+            "This request may change only the code inside the EVOLVE-BLOCK regions named "
+            "A, B and C; changes anywhere else are discarded.",
+            user,
+        )
+
+    def test_template_dir_without_placeholder(self):
+        with tempfile.TemporaryDirectory() as template_dir:
+            Path(template_dir, "diff_user.txt").write_text("Improve:\n{current_program}\n")
+            config = Config()
+            config.prompt.template_dir = template_dir
+            user = PromptSampler(config.prompt).build_prompt(
+                current_program="x = 1", editable_blocks=["MAIN"]
+            )["user"]
+        self.assertEqual(user, "Improve:\nx = 1\n")
+
+    def test_template_dir_with_placeholder(self):
+        with tempfile.TemporaryDirectory() as template_dir:
+            Path(template_dir, "diff_user.txt").write_text("{editable_blocks}|{current_program}")
+            config = Config()
+            config.prompt.template_dir = template_dir
+            sampler = PromptSampler(config.prompt)
+            with_set = sampler.build_prompt(current_program="x", editable_blocks=["MAIN"])
+            without = sampler.build_prompt(current_program="x")
+        self.assertEqual(with_set["user"], f"{MAIN_SENTENCE}|x")
+        self.assertEqual(without["user"], "|x")
+
+
+class TestEvolveBlockSetsConfig(unittest.TestCase):
+    def test_default_is_empty(self):
+        self.assertEqual(Config().evolve_block_sets, [])
+
+    def test_loads_with_enforcement(self):
+        config = Config.from_dict(
+            {"enforce_evolve_blocks": True, "evolve_block_sets": [["MAIN"], ["MAIN", "END"]]}
+        )
+        self.assertEqual(config.evolve_block_sets, [["MAIN"], ["MAIN", "END"]])
+
+    def test_invalid_configs_are_rejected(self):
+        for case, config_dict in {
+            "no enforcement": {"evolve_block_sets": [["MAIN"]]},
+            "no diffs": {
+                "enforce_evolve_blocks": True,
+                "diff_based_evolution": False,
+                "evolve_block_sets": [["MAIN"]],
+            },
+            "empty set": {"enforce_evolve_blocks": True, "evolve_block_sets": [[]]},
+            "bad name": {"enforce_evolve_blocks": True, "evolve_block_sets": [["MAIN END"]]},
+        }.items():
+            with self.subTest(case=case):
+                with self.assertRaisesRegex(ValueError, "evolve_block_sets"):
+                    Config.from_dict(config_dict)

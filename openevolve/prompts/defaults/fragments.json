@@ -39,5 +39,6 @@
   "inspiration_code_with_mixed_iteration": "Mixed iteration strategies",
   "inspiration_code_with_concise_line": "Concise implementation",
   "inspiration_code_with_comprehensive_line": "Comprehensive implementation",
-  "inspiration_no_features_postfix": "approach to the problem"
+  "inspiration_no_features_postfix": "approach to the problem",
+  "editable_blocks": "This request may change only the code inside the EVOLVE-BLOCK regions named {blocks}; changes anywhere else are discarded."
 }

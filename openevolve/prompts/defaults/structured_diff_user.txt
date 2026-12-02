@@ -17,7 +17,7 @@
 Suggest improvements to the program that will improve its FITNESS SCORE.
 The system maintains diversity across these dimensions: {feature_dimensions}
 Different solutions with similar fitness but different features are valuable.
-
+{editable_blocks}
 Reply with targeted edits to the current program. In each edit, `search` must be lines copied
 exactly from the current program (including indentation) that occur exactly once in it, and
 `replace` holds the lines that replace them.
