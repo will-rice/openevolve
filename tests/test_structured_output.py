@@ -240,6 +240,21 @@ class TestStructuredOutputWorker(_WorkerTestBase):
         result = self._run(self._reply(("x = 1", "x = 2"), changes_description=" \n"))
         self.assert_rejected(result, "changes_description was not updated or empty")
 
+    def test_failed_check_resends_the_structured_reply(self):
+        self._use_changes_description()
+        first = self._reply(("x = 1", "x = z"), changes_description="1. Use z")
+        fixed = self._reply(("x = 1", "x = 2"), changes_description="1. Bump x")
+        self.evaluator.check_program.side_effect = ["F821 undefined name 'z'", ""]
+        result = self._run(fixed, llm_error=[first, fixed])
+        self.assertIsNone(result.error)
+        messages = self.llm.generate_structured_with_context.await_args.kwargs["messages"]
+        self.assertEqual(messages[1], {"role": "assistant", "content": first.model_dump_json()})
+        self.assertIn("F821 undefined name 'z'", messages[2]["content"])
+        self.assertIn("the whole updated changes description", messages[2]["content"])
+        self.assertEqual(self.evaluated_code(), "x = 2\ny = 1")
+        self.assertEqual(result.child_program_dict["changes_description"], "1. Bump x")
+        self.assertEqual(result.llm_response, fixed.model_dump_json())
+
 
 def _make_llm(api_type, handler, **overrides):
     """An OpenAILLM whose real SDK client sends its requests to `handler`"""

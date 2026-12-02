@@ -145,6 +145,13 @@ class Evaluator:
                 self._evaluation_module_stat = None
 
             self.evaluate_function = module.evaluate
+            # Optional check(program_path, **evaluator_args) that check_program runs
+            self.check_function = getattr(module, "check", None)
+            self._check_kwargs = (
+                self._resolve_evaluator_kwargs(self.check_function)
+                if self.check_function is not None
+                else {}
+            )
             has_cascade_stages = bool(
                 self.config.cascade_evaluation and hasattr(module, "evaluate_stage1")
             )
@@ -567,6 +574,27 @@ class Evaluator:
             f"All evaluation attempts failed for program{program_id_str}. Last error: {str(last_exception)}"
         )
         return {"error": 0.0}
+
+    def check_program(self, program_code: str) -> str:
+        """
+        Run the evaluation file's optional check(program_path, **evaluator_args) on a program
+
+        Args:
+            program_code: Code to check
+
+        Returns:
+            "" when the program passes or the evaluation file defines no check, otherwise
+            the check's messages for the model
+        """
+        if self.check_function is None:
+            return ""
+        with tempfile.NamedTemporaryFile(suffix=self.program_suffix, delete=False) as temp_file:
+            temp_file.write(program_code.encode("utf-8"))
+            temp_file_path = temp_file.name
+        try:
+            return self.check_function(temp_file_path, **self._check_kwargs)
+        finally:
+            os.unlink(temp_file_path)
 
     def _process_evaluation_result(self, result: Any) -> EvaluationResult:
         """

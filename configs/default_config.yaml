@@ -17,6 +17,8 @@ max_code_length: 10000                # Maximum allowed code length in character
 enforce_evolve_blocks: false          # Revert LLM edits outside EVOLVE-BLOCK-START/END markers
 reject_unchanged_metrics: false       # Discard a child whose metrics equal its parent's exactly
 reject_failed_evaluations: false      # Discard a child whose evaluation failed
+code_check_retries: 1                 # When the evaluation file defines check(), re-ask the model this many
+                                      # times with a failing child's check messages before discarding it
 
 # Early stopping settings
 early_stopping_patience: null         # Stop after N iterations without improvement (null = disabled)

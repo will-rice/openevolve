@@ -152,6 +152,8 @@ class TestWorkerUsesChosenMode(unittest.TestCase):
         self.evaluator = MagicMock()
         self.evaluator.evaluate_program = AsyncMock(return_value={"combined_score": 1.0})
         self.evaluator.get_pending_artifacts.return_value = None
+        # The evaluation file defines no check()
+        self.evaluator.check_program.return_value = ""
         self.sampler = MagicMock()
         self.sampler.build_prompt.return_value = {"system": "sys", "user": "usr"}
 

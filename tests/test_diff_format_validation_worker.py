@@ -49,6 +49,8 @@ class _WorkerTestBase(unittest.TestCase):
         self.evaluator = MagicMock()
         self.evaluator.evaluate_program = AsyncMock(return_value={"combined_score": 1.0})
         self.evaluator.get_pending_artifacts.return_value = None
+        # The evaluation file defines no check()
+        self.evaluator.check_program.return_value = ""
 
         self.sampler = MagicMock()
         self.sampler.build_prompt.return_value = {"system": "sys", "user": "usr"}
@@ -61,6 +63,7 @@ class _WorkerTestBase(unittest.TestCase):
         llm.last_model = MODEL
         llm.sample_index.return_value = 0
         llm.models_cfg = [LLMModelConfig(name=MODEL)]
+        self.llm = llm
         # Worker globals are only created in worker processes, hence create=True.
         with patch.multiple(
             process_parallel_module,
@@ -382,3 +385,96 @@ class TestWorkerFailedEvaluations(_WorkerTestBase):
         result = self._run(VALID_BLOCK)
         self.assertIsNone(result.error)
         self.assertEqual(result.child_program_dict["metrics"], {"combined_score": 1.0})
+
+
+FIXED_BLOCK = "<<<<<<< SEARCH\nx = 1\n=======\nx = 3\n>>>>>>> REPLACE\n"
+LINT = "child.py:1:1: F821 undefined name 'z'"
+
+
+class TestWorkerCodeCheck(_WorkerTestBase):
+    """A child failing the evaluation file's check() goes back to the same model"""
+
+    def _run_replies(self, *replies):
+        """Run one iteration whose LLM requests are answered by `replies` in order"""
+        return self._run(replies[-1], llm_error=list(replies))
+
+    def assert_retry_messages(self, messages, *replies):
+        """The conversation is the prompt, then each failed reply and its check messages"""
+        self.assertEqual(messages[0], {"role": "user", "content": "usr"})
+        self.assertEqual(len(messages), 1 + 2 * len(replies))
+        for index, reply in enumerate(replies):
+            self.assertEqual(messages[1 + 2 * index], {"role": "assistant", "content": reply})
+            retry = messages[2 + 2 * index]
+            self.assertEqual(retry["role"], "user")
+            self.assertIn(LINT, retry["content"])
+            self.assertIn("original parent program", retry["content"])
+
+    def test_retries_default_to_one(self):
+        self.assertEqual(Config().code_check_retries, 1)
+
+    def test_negative_retries_are_rejected(self):
+        with self.assertRaises(ValueError):
+            Config.from_dict({"code_check_retries": -1})
+
+    def test_passing_check_is_evaluated_after_one_request(self):
+        result = self._run(VALID_BLOCK)
+        self.assertIsNone(result.error)
+        self.evaluator.check_program.assert_called_once_with("x = 2\ny = 1")
+        self.assertEqual(self.llm.generate_with_context.await_count, 1)
+        self.assertEqual(self.evaluated_code(), "x = 2\ny = 1")
+        self.assertEqual(result.token_usage, USAGE)
+
+    def test_failed_check_is_sent_back_in_the_same_conversation(self):
+        self.evaluator.check_program.side_effect = [LINT, ""]
+        result = self._run_replies(VALID_BLOCK, FIXED_BLOCK)
+        self.assertIsNone(result.error)
+        calls = self.llm.generate_with_context.await_args_list
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0].kwargs["messages"], [{"role": "user", "content": "usr"}])
+        self.assert_retry_messages(calls[1].kwargs["messages"], VALID_BLOCK)
+        self.assertEqual(calls[1].kwargs["model_index"], calls[0].kwargs["model_index"])
+        # The retry's edits apply to the parent, not to the failed child
+        self.assertEqual(self.evaluated_code(), "x = 3\ny = 1")
+        self.assertEqual(result.llm_response, FIXED_BLOCK)
+        self.assertEqual(
+            result.token_usage,
+            {
+                "prompt_tokens": 22,
+                "completion_tokens": 14,
+                "total_tokens": 36,
+                "calls": 2,
+                "finish_reason": None,
+            },
+        )
+
+    def test_check_failing_every_retry_is_rejected(self):
+        self.config.code_check_retries = 2
+        self.evaluator.check_program.return_value = LINT
+        result = self._run_replies(VALID_BLOCK, VALID_BLOCK, FIXED_BLOCK)
+        self.assertIsNone(result.child_program_dict)
+        self.assertEqual(result.error, f"Code check failed: {LINT}")
+        self.assertEqual(result.llm_response, FIXED_BLOCK)
+        self.assertEqual(result.token_usage["calls"], 3)
+        self.assertEqual(self.evaluator.check_program.call_count, 3)
+        self.assert_retry_messages(
+            self.llm.generate_with_context.await_args.kwargs["messages"], VALID_BLOCK, VALID_BLOCK
+        )
+        self.evaluator.evaluate_program.assert_not_called()
+
+    def test_zero_retries_reject_the_first_failure(self):
+        self.config.code_check_retries = 0
+        self.evaluator.check_program.return_value = LINT
+        result = self._run(VALID_BLOCK)
+        self.assert_rejected(result, f"Code check failed: {LINT}")
+        self.assertEqual(self.llm.generate_with_context.await_count, 1)
+
+    def test_full_rewrite_is_retried(self):
+        self.config.diff_based_evolution = False
+        first, fixed = "```python\nx = z\ny = 1\n```", "```python\nx = 5\ny = 1\n```"
+        self.evaluator.check_program.side_effect = [LINT, ""]
+        result = self._run_replies(first, fixed)
+        self.assertIsNone(result.error)
+        self.assertEqual(self.evaluated_code(), "x = 5\ny = 1")
+        self.assert_retry_messages(
+            self.llm.generate_with_context.await_args.kwargs["messages"], first
+        )

@@ -31,6 +31,17 @@ from openevolve.utils.metrics_utils import (
 
 logger = logging.getLogger(__name__)
 
+# Sent, in the same conversation, after a reply whose program failed the evaluation
+# file's check()
+CODE_CHECK_RETRY_PROMPT = (
+    "The program your reply produced failed a code check:\n\n{check_messages}\n\n"
+    "Reply again, in the same format, to the first message. Your changes apply to the "
+    "original parent program shown there, not to the program your previous reply produced, "
+    "so give the complete set of changes again{changes_description}, fixing the reported "
+    "problems."
+)
+CODE_CHECK_RETRY_CHANGES_DESCRIPTION = " and the whole updated changes description"
+
 _worker_event_loop = None
 
 
@@ -339,157 +350,195 @@ def _run_iteration(
                 target_island=db_snapshot.get("sampling_island"),
             )
 
-        # Generate code modification (sync wrapper for async)
-        try:
-            if structured_output:
-                from openevolve.llm.structured import EditReply, EditReplyWithChangesDescription
-
-                reply = _run_worker_async(
-                    _worker_llm_ensemble.generate_structured_with_context(
-                        system_message=prompt["system"],
-                        messages=[{"role": "user", "content": prompt["user"]}],
-                        output_type=(
-                            EditReplyWithChangesDescription
-                            if _worker_config.prompt.programs_as_changes_description
-                            else EditReply
-                        ),
-                        model_index=model_index,
-                    )
-                )
-                llm_response = reply.model_dump_json()
-            else:
-                llm_response = _run_worker_async(
-                    _worker_llm_ensemble.generate_with_context(
-                        system_message=prompt["system"],
-                        messages=[{"role": "user", "content": prompt["user"]}],
-                        model_index=model_index,
-                    )
-                )
-            token_usage = getattr(_worker_llm_ensemble, "last_usage", None)
-        except Exception as e:
-            logger.error(f"LLM generation failed: {e}")
-            return _reject(error=f"LLM generation failed: {str(e)}")
-
-        # Check for None response
-        if llm_response is None:
-            return _reject(error="LLM returned None response")
-
-        # Parse response based on evolution mode
-        if diff_based:
-            from openevolve.utils.code_utils import (
-                apply_diff_blocks,
-                diff_block_text,
-                extract_diffs,
-                format_diff_summary,
-                split_diffs_by_target,
-            )
-
-            if structured_output:
-                diff_blocks = [
-                    (diff_block_text(edit.search), diff_block_text(edit.replace))
-                    for edit in reply.edits
-                ]
-            else:
-                try:
-                    diff_blocks = extract_diffs(llm_response, _worker_config.diff_pattern)
-                except ValueError as exc:
-                    return _reject(error=str(exc))
-            if not diff_blocks:
-                return _reject(error="No valid diffs found in response")
-
-            if _worker_config.prompt.programs_as_changes_description:
+        messages = [{"role": "user", "content": prompt["user"]}]
+        checks_failed = 0
+        while True:
+            # Generate code modification (sync wrapper for async)
+            try:
                 if structured_output:
-                    code_blocks = diff_blocks
-                    child_changes_desc = reply.changes_description
+                    from openevolve.llm.structured import EditReply, EditReplyWithChangesDescription
+
+                    reply = _run_worker_async(
+                        _worker_llm_ensemble.generate_structured_with_context(
+                            system_message=prompt["system"],
+                            messages=messages,
+                            output_type=(
+                                EditReplyWithChangesDescription
+                                if _worker_config.prompt.programs_as_changes_description
+                                else EditReply
+                            ),
+                            model_index=model_index,
+                        )
+                    )
+                    llm_response = reply.model_dump_json()
+                else:
+                    llm_response = _run_worker_async(
+                        _worker_llm_ensemble.generate_with_context(
+                            system_message=prompt["system"],
+                            messages=messages,
+                            model_index=model_index,
+                        )
+                    )
+                usage = getattr(_worker_llm_ensemble, "last_usage", None)
+                if checks_failed == 0:
+                    token_usage = usage
+                elif isinstance(usage, dict):
+                    # Every request of the iteration counts; the cut-off note in _reject is
+                    # about the latest reply
+                    token_usage = dict(
+                        add_usage(token_usage, dict(usage, calls=1)),
+                        finish_reason=usage.get("finish_reason"),
+                    )
+            except Exception as e:
+                logger.error(f"LLM generation failed: {e}")
+                return _reject(error=f"LLM generation failed: {str(e)}")
+
+            # Check for None response
+            if llm_response is None:
+                return _reject(error="LLM returned None response")
+
+            # Parse response based on evolution mode
+            if diff_based:
+                from openevolve.utils.code_utils import (
+                    apply_diff_blocks,
+                    diff_block_text,
+                    extract_diffs,
+                    format_diff_summary,
+                    split_diffs_by_target,
+                )
+
+                if structured_output:
+                    diff_blocks = [
+                        (diff_block_text(edit.search), diff_block_text(edit.replace))
+                        for edit in reply.edits
+                    ]
                 else:
                     try:
-                        code_blocks, desc_blocks, _unmatched = split_diffs_by_target(
-                            diff_blocks,
-                            code_text=parent.code,
-                            changes_description_text=parent_changes_desc,
+                        diff_blocks = extract_diffs(llm_response, _worker_config.diff_pattern)
+                    except ValueError as exc:
+                        return _reject(error=str(exc))
+                if not diff_blocks:
+                    return _reject(error="No valid diffs found in response")
+
+                if _worker_config.prompt.programs_as_changes_description:
+                    if structured_output:
+                        code_blocks = diff_blocks
+                        child_changes_desc = reply.changes_description
+                    else:
+                        try:
+                            code_blocks, desc_blocks, _unmatched = split_diffs_by_target(
+                                diff_blocks,
+                                code_text=parent.code,
+                                changes_description_text=parent_changes_desc,
+                            )
+                        except Exception as e:
+                            return _reject(error=str(e))
+                        child_changes_desc, desc_applied = apply_diff_blocks(
+                            parent_changes_desc, desc_blocks
                         )
-                    except Exception as e:
-                        return _reject(error=str(e))
-                    child_changes_desc, desc_applied = apply_diff_blocks(
-                        parent_changes_desc, desc_blocks
-                    )
-                    if desc_applied == 0:
+                        if desc_applied == 0:
+                            return _reject(
+                                error="changes_description was not updated or empty, program is discarded"
+                            )
+
+                    child_code, _ = apply_diff_blocks(parent.code, code_blocks)
+
+                    # Must update the previous changes description
+                    if (
+                        not child_changes_desc.strip()
+                        or child_changes_desc.strip() == parent_changes_desc.strip()
+                    ):
                         return _reject(
                             error="changes_description was not updated or empty, program is discarded"
                         )
 
-                child_code, _ = apply_diff_blocks(parent.code, code_blocks)
-
-                # Must update the previous changes description
-                if (
-                    not child_changes_desc.strip()
-                    or child_changes_desc.strip() == parent_changes_desc.strip()
-                ):
-                    return _reject(
-                        error="changes_description was not updated or empty, program is discarded"
+                    changes_summary = format_diff_summary(
+                        code_blocks,
+                        max_line_len=_worker_config.prompt.diff_summary_max_line_len,
+                        max_lines=_worker_config.prompt.diff_summary_max_lines,
                     )
-
-                changes_summary = format_diff_summary(
-                    code_blocks,
-                    max_line_len=_worker_config.prompt.diff_summary_max_line_len,
-                    max_lines=_worker_config.prompt.diff_summary_max_lines,
-                )
+                else:
+                    # All diffs applied only to code
+                    child_code, applied = apply_diff_blocks(parent.code, diff_blocks)
+                    if applied == 0:
+                        return _reject(
+                            error=(
+                                f"None of the {len(diff_blocks)} SEARCH block(s) matched the "
+                                "parent program"
+                            ),
+                        )
+                    if applied < len(diff_blocks):
+                        logger.warning(
+                            f"Iteration {iteration}: only {applied} of {len(diff_blocks)} "
+                            "SEARCH block(s) matched the parent program"
+                        )
+                    if child_code == parent.code:
+                        return _reject(error="Diff did not change the parent program")
+                    changes_summary = format_diff_summary(
+                        diff_blocks,
+                        max_line_len=_worker_config.prompt.diff_summary_max_line_len,
+                        max_lines=_worker_config.prompt.diff_summary_max_lines,
+                    )
             else:
-                # All diffs applied only to code
-                child_code, applied = apply_diff_blocks(parent.code, diff_blocks)
-                if applied == 0:
-                    return _reject(
-                        error=(
-                            f"None of the {len(diff_blocks)} SEARCH block(s) matched the "
-                            "parent program"
-                        ),
+                from openevolve.utils.code_utils import parse_full_rewrite
+
+                new_code = parse_full_rewrite(llm_response, _worker_config.language)
+                if not new_code:
+                    return _reject(error=f"No valid code found in response")
+
+                if new_code == parent.code:
+                    return _reject(error="Rewrite is identical to the parent program")
+
+                child_code = new_code
+                changes_summary = "Full rewrite"
+
+            # Revert edits made outside the EVOLVE-BLOCK regions if configured
+            if _worker_config.enforce_evolve_blocks:
+                from openevolve.utils.code_utils import enforce_evolve_blocks
+
+                try:
+                    enforced_code = enforce_evolve_blocks(parent.code, child_code)
+                except ValueError as exc:
+                    return _reject(error=str(exc))
+                if enforced_code != child_code:
+                    logger.info(
+                        f"Iteration {iteration}: reverted edits outside the EVOLVE-BLOCK regions"
                     )
-                if applied < len(diff_blocks):
-                    logger.warning(
-                        f"Iteration {iteration}: only {applied} of {len(diff_blocks)} "
-                        "SEARCH block(s) matched the parent program"
-                    )
-                if child_code == parent.code:
-                    return _reject(error="Diff did not change the parent program")
-                changes_summary = format_diff_summary(
-                    diff_blocks,
-                    max_line_len=_worker_config.prompt.diff_summary_max_line_len,
-                    max_lines=_worker_config.prompt.diff_summary_max_lines,
+                    child_code = enforced_code
+                    if child_code == parent.code:
+                        return _reject(error="All edits were outside the EVOLVE-BLOCK regions")
+
+            # Check code length
+            if len(child_code) > _worker_config.max_code_length:
+                return _reject(
+                    error=f"Generated code exceeds maximum length ({len(child_code)} > {_worker_config.max_code_length})"
                 )
-        else:
-            from openevolve.utils.code_utils import parse_full_rewrite
 
-            new_code = parse_full_rewrite(llm_response, _worker_config.language)
-            if not new_code:
-                return _reject(error=f"No valid code found in response")
-
-            if new_code == parent.code:
-                return _reject(error="Rewrite is identical to the parent program")
-
-            child_code = new_code
-            changes_summary = "Full rewrite"
-
-        # Revert edits made outside the EVOLVE-BLOCK regions if configured
-        if _worker_config.enforce_evolve_blocks:
-            from openevolve.utils.code_utils import enforce_evolve_blocks
-
-            try:
-                enforced_code = enforce_evolve_blocks(parent.code, child_code)
-            except ValueError as exc:
-                return _reject(error=str(exc))
-            if enforced_code != child_code:
-                logger.info(
-                    f"Iteration {iteration}: reverted edits outside the EVOLVE-BLOCK regions"
-                )
-                child_code = enforced_code
-                if child_code == parent.code:
-                    return _reject(error="All edits were outside the EVOLVE-BLOCK regions")
-
-        # Check code length
-        if len(child_code) > _worker_config.max_code_length:
-            return _reject(
-                error=f"Generated code exceeds maximum length ({len(child_code)} > {_worker_config.max_code_length})"
+            check_messages = _worker_evaluator.check_program(child_code)
+            if not check_messages:
+                break
+            if checks_failed == _worker_config.code_check_retries:
+                return _reject(error=f"Code check failed: {check_messages}")
+            checks_failed += 1
+            logger.info(
+                f"Iteration {iteration}: code check failed, asking the model again "
+                f"({checks_failed}/{_worker_config.code_check_retries})"
             )
+            # Appended, so the earlier turns stay a stable prefix for the provider's cache
+            messages = messages + [
+                {"role": "assistant", "content": llm_response},
+                {
+                    "role": "user",
+                    "content": CODE_CHECK_RETRY_PROMPT.format(
+                        changes_description=(
+                            CODE_CHECK_RETRY_CHANGES_DESCRIPTION
+                            if _worker_config.prompt.programs_as_changes_description
+                            else ""
+                        ),
+                        check_messages=check_messages,
+                    ),
+                },
+            ]
 
         # Evaluate the child program
         import uuid

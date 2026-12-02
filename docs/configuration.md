@@ -164,6 +164,13 @@ evaluator through environment variables. (Note: custom top-level keys in
   `combined_score` when available and otherwise averages the numeric metrics,
   excluding the `error` metric and boolean flags. If the cascade is off
   or there is no stage 1, OpenEvolve calls `evaluate(path)` directly.
+- An evaluation file may also define `check(program_path, **evaluator_args)`,
+  returning `""` when a child passes and otherwise the messages to show the model
+  (for example, linter output). It runs on every child before evaluation; a child
+  that fails is sent back to the same model in the same conversation, with the
+  check's messages, up to `code_check_retries` times (default 1), and is then
+  discarded with "Code check failed". Without `check`, children go straight to
+  evaluation.
 - `evaluator.use_llm_feedback` adds a separate LLM judging pass after evaluation
   when judge models are configured. Numeric judge results add `llm_*` metrics.
   If there is already a `combined_score` and the judge returns numeric scores,
