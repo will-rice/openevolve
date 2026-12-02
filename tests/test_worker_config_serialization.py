@@ -52,6 +52,7 @@ class TestWorkerConfigSerialization(unittest.TestCase):
         self.config.max_code_length = 1234
         self.config.enforce_evolve_blocks = True
         self.config.reject_unchanged_metrics = True
+        self.config.reject_failed_evaluations = True
         self.config.diff_pattern = CUSTOM_DIFF_PATTERN
         self.config.early_stopping_patience = 5
         self.config.convergence_threshold = 0.5

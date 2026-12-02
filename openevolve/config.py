@@ -509,6 +509,9 @@ class Config:
     # Discard a child whose evaluation returns exactly its parent's metrics: its edits
     # changed code that does not change what the evaluator measures
     reject_unchanged_metrics: bool = False
+    # Discard a child whose evaluation failed (utils.metrics_utils.is_failed_evaluation)
+    # instead of adding it to the population, where it can be drawn as a parent
+    reject_failed_evaluations: bool = False
     diff_pattern: str = r"<<<<<<< SEARCH\n(.*?)=======\n(.*?)>>>>>>> REPLACE"
 
     # Early stopping settings

@@ -16,6 +16,7 @@ full_rewrite_probability: 0.0         # With diffs on, chance (0-1) an iteration
 max_code_length: 10000                # Maximum allowed code length in characters
 enforce_evolve_blocks: false          # Revert LLM edits outside EVOLVE-BLOCK-START/END markers
 reject_unchanged_metrics: false       # Discard a child whose metrics equal its parent's exactly
+reject_failed_evaluations: false      # Discard a child whose evaluation failed
 
 # Early stopping settings
 early_stopping_patience: null         # Stop after N iterations without improvement (null = disabled)

@@ -347,3 +347,38 @@ class TestWorkerUnchangedMetrics(_WorkerTestBase):
         result = self._run(VALID_BLOCK)
         self.assertIsNone(result.error)
         self.assertEqual(result.child_program_dict["metrics"], {"combined_score": 1.0})
+
+
+class TestWorkerFailedEvaluations(_WorkerTestBase):
+    """reject_failed_evaluations discards a child whose evaluation failed"""
+
+    def test_failed_evaluation_is_kept_by_default(self):
+        self.evaluator.evaluate_program.return_value = {"error": 0.0}
+        result = self._run(VALID_BLOCK)
+        self.assertIsNone(result.error)
+        self.assertEqual(result.child_program_dict["metrics"], {"error": 0.0})
+
+    def test_failed_evaluation_is_rejected_when_enabled(self):
+        self.config.reject_failed_evaluations = True
+        self.evaluator.evaluate_program.return_value = {"error": 0.0}
+        result = self._run(VALID_BLOCK)
+        self.assertIsNone(result.child_program_dict)
+        self.assertIn("Evaluation failed", result.error)
+        self.assertEqual(result.parent_id, "parent")
+        self.assertEqual(result.llm_response, VALID_BLOCK)
+
+    def test_failure_is_reported_as_failed_not_unchanged(self):
+        # A failed child of a failed parent has its parent's metrics; it is reported
+        # as a failure, which is what it is
+        self.config.reject_failed_evaluations = True
+        self.config.reject_unchanged_metrics = True
+        self.snapshot["programs"]["parent"]["metrics"] = {"error": 0.0}
+        self.evaluator.evaluate_program.return_value = {"error": 0.0}
+        result = self._run(VALID_BLOCK)
+        self.assertIn("Evaluation failed", result.error)
+
+    def test_scored_evaluation_is_kept_when_enabled(self):
+        self.config.reject_failed_evaluations = True
+        result = self._run(VALID_BLOCK)
+        self.assertIsNone(result.error)
+        self.assertEqual(result.child_program_dict["metrics"], {"combined_score": 1.0})
