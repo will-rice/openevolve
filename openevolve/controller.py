@@ -680,7 +680,11 @@ class OpenEvolve:
 
         # Check if shutdown or early stopping was triggered
         if self.parallel_controller.shutdown_event.is_set():
-            logger.info("Evolution stopped due to shutdown request")
+            # A stopped run resumes from its newest checkpoint; without this one it would
+            # redo every iteration since the last checkpoint_interval
+            logger.info("Evolution stopped due to shutdown request - saving checkpoint")
+            if self.database.last_iteration > 0:
+                self._save_checkpoint(self.database.last_iteration)
             return
         elif self.parallel_controller.early_stopping_triggered:
             logger.info("Evolution stopped due to early stopping - saving final checkpoint")
