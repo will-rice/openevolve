@@ -1,8 +1,9 @@
 """
 Reply types for llm.structured_output
 
-With structured output on, a diff-based iteration asks the model for one of these objects
-through the OpenAI SDK's structured outputs instead of SEARCH/REPLACE text. The field
+With structured output on, an iteration asks the model for one of these objects through the
+OpenAI SDK's structured outputs instead of text: edits for a diff-based iteration instead of
+SEARCH/REPLACE blocks, the whole program for a full rewrite instead of a code block. The field
 descriptions are part of the JSON schema the model sees, so they carry the instructions.
 """
 
@@ -50,5 +51,31 @@ class EditReplyWithChangesDescription(EditReply):
             "change, not only the new part. Must not be empty. Describe only what your edits "
             "change; if they finish or correct a change an item already claims, rewrite that "
             "item to say what the code now does."
+        )
+    )
+
+
+class RewriteReply(BaseModel):
+    """A full-rewrite reply: the whole new program"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    explanation: str = Field(description="Your reasoning and what the rewrite changes.")
+    code: str = Field(
+        description=(
+            "The complete rewritten program, from its first line to its last, as it will be "
+            "run. Not a diff, not an excerpt, and not wrapped in a code fence."
+        )
+    )
+
+
+class RewriteReplyWithChangesDescription(RewriteReply):
+    """A full-rewrite reply that also updates the program's Changes Description"""
+
+    changes_description: str = Field(
+        description=(
+            "The whole updated Changes Description: the previous one revised to include this "
+            "rewrite, not only the new part. Must not be empty. Describe what the rewritten "
+            "program does differently; drop or rewrite items that no longer hold."
         )
     )

@@ -103,8 +103,8 @@ class LLMModelConfig:
     manual_mode: Optional[bool] = None
     _manual_queue_dir: Optional[str] = None
 
-    # Ask for diff replies as a JSON object (the OpenAI SDK's structured outputs, or the
-    # codex app-server's outputSchema) instead of SEARCH/REPLACE text
+    # Ask for replies as a JSON object (the OpenAI SDK's structured outputs, or the codex
+    # app-server's outputSchema) instead of SEARCH/REPLACE text or a rewrite's code block
     structured_output: Optional[bool] = None
 
     def __post_init__(self):
@@ -151,7 +151,7 @@ class LLMConfig(LLMModelConfig):
     # Manual mode switch
     manual_mode: bool = False
 
-    # Structured diff replies (see LLMModelConfig.structured_output); a model may override it
+    # Structured replies (see LLMModelConfig.structured_output); a model may override it
     structured_output: bool = False
 
     def __post_init__(self):
@@ -640,19 +640,21 @@ class Config:
                 "full_rewrite_probability only applies when diff_based_evolution=true "
                 "(diff_based_evolution=false already makes every iteration a full rewrite)"
             )
-        if self.prompt.programs_as_changes_description and (not self.diff_based_evolution or p > 0):
+        # A structured rewrite reply carries the program and the changes description as two
+        # required fields, so only a plain-text rewrite can fail to update both together
+        text_models = [model.name for model in self.llm.models if not model.structured_output]
+        if (
+            self.prompt.programs_as_changes_description
+            and (not self.diff_based_evolution or p > 0)
+            and (text_models or not self.llm.models)
+        ):
             raise ValueError(
                 "prompt.programs_as_changes_description=true requires diff_based_evolution=true "
-                "and full_rewrite_probability=0 (full rewrites cannot reliably update code and "
-                "changes_description together)"
+                "and full_rewrite_probability=0 (plain-text full rewrites cannot reliably update "
+                "code and changes_description together), or llm.structured_output=true on every "
+                f"model; models without it: {text_models}"
             )
         structured_models = [model for model in self.llm.models if model.structured_output]
-        if structured_models and (not self.diff_based_evolution or p > 0):
-            raise ValueError(
-                "llm.structured_output=true requires diff_based_evolution=true and "
-                "full_rewrite_probability=0 (a structured reply carries diff edits, not a "
-                "rewritten program)"
-            )
         for model in structured_models:
             if model.provider not in (None, "openai", "codex_app_server"):
                 raise ValueError(

@@ -35,10 +35,16 @@ logger = logging.getLogger(__name__)
 # file's check()
 CODE_CHECK_RETRY_PROMPT = (
     "The program your reply produced failed a code check:\n\n{check_messages}\n\n"
-    "Reply again, in the same format, to the first message. Your changes apply to the "
-    "original parent program shown there, not to the program your previous reply produced, "
-    "so give the complete set of changes again{changes_description}, fixing the reported "
-    "problems."
+    "Reply again, in the same format, to the first message. {redo}"
+)
+# What CODE_CHECK_RETRY_PROMPT asks a diff and a full-rewrite iteration to send again
+CODE_CHECK_RETRY_DIFF = (
+    "Your changes apply to the original parent program shown there, not to the program your "
+    "previous reply produced, so give the complete set of changes again{changes_description}, "
+    "fixing the reported problems."
+)
+CODE_CHECK_RETRY_REWRITE = (
+    "Give the whole rewritten program again{changes_description}, fixing the reported problems."
 )
 CODE_CHECK_RETRY_CHANGES_DESCRIPTION = " and the whole updated changes description"
 
@@ -356,17 +362,26 @@ def _run_iteration(
             # Generate code modification (sync wrapper for async)
             try:
                 if structured_output:
-                    from openevolve.llm.structured import EditReply, EditReplyWithChangesDescription
+                    from openevolve.llm.structured import (
+                        EditReply,
+                        EditReplyWithChangesDescription,
+                        RewriteReply,
+                        RewriteReplyWithChangesDescription,
+                    )
 
+                    if _worker_config.prompt.programs_as_changes_description:
+                        output_type = (
+                            EditReplyWithChangesDescription
+                            if diff_based
+                            else RewriteReplyWithChangesDescription
+                        )
+                    else:
+                        output_type = EditReply if diff_based else RewriteReply
                     reply = _run_worker_async(
                         _worker_llm_ensemble.generate_structured_with_context(
                             system_message=prompt["system"],
                             messages=messages,
-                            output_type=(
-                                EditReplyWithChangesDescription
-                                if _worker_config.prompt.programs_as_changes_description
-                                else EditReply
-                            ),
+                            output_type=output_type,
                             model_index=model_index,
                         )
                     )
@@ -443,15 +458,6 @@ def _run_iteration(
 
                     child_code, _ = apply_diff_blocks(parent.code, code_blocks)
 
-                    # Must update the previous changes description
-                    if (
-                        not child_changes_desc.strip()
-                        or child_changes_desc.strip() == parent_changes_desc.strip()
-                    ):
-                        return _reject(
-                            error="changes_description was not updated or empty, program is discarded"
-                        )
-
                     changes_summary = format_diff_summary(
                         code_blocks,
                         max_line_len=_worker_config.prompt.diff_summary_max_line_len,
@@ -480,9 +486,14 @@ def _run_iteration(
                         max_lines=_worker_config.prompt.diff_summary_max_lines,
                     )
             else:
-                from openevolve.utils.code_utils import parse_full_rewrite
+                if structured_output:
+                    new_code = reply.code
+                    if _worker_config.prompt.programs_as_changes_description:
+                        child_changes_desc = reply.changes_description
+                else:
+                    from openevolve.utils.code_utils import parse_full_rewrite
 
-                new_code = parse_full_rewrite(llm_response, _worker_config.language)
+                    new_code = parse_full_rewrite(llm_response, _worker_config.language)
                 if not new_code:
                     return _reject(error=f"No valid code found in response")
 
@@ -491,6 +502,15 @@ def _run_iteration(
 
                 child_code = new_code
                 changes_summary = "Full rewrite"
+
+            # Must update the previous changes description
+            if _worker_config.prompt.programs_as_changes_description and (
+                not child_changes_desc.strip()
+                or child_changes_desc.strip() == parent_changes_desc.strip()
+            ):
+                return _reject(
+                    error="changes_description was not updated or empty, program is discarded"
+                )
 
             # Revert edits made outside the EVOLVE-BLOCK regions if configured
             if _worker_config.enforce_evolve_blocks:
@@ -530,12 +550,16 @@ def _run_iteration(
                 {
                     "role": "user",
                     "content": CODE_CHECK_RETRY_PROMPT.format(
-                        changes_description=(
-                            CODE_CHECK_RETRY_CHANGES_DESCRIPTION
-                            if _worker_config.prompt.programs_as_changes_description
-                            else ""
-                        ),
                         check_messages=check_messages,
+                        redo=(
+                            CODE_CHECK_RETRY_DIFF if diff_based else CODE_CHECK_RETRY_REWRITE
+                        ).format(
+                            changes_description=(
+                                CODE_CHECK_RETRY_CHANGES_DESCRIPTION
+                                if _worker_config.prompt.programs_as_changes_description
+                                else ""
+                            )
+                        ),
                     ),
                 },
             ]

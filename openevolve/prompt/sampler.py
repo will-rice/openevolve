@@ -102,8 +102,7 @@ class PromptSampler:
             # Default behavior: diff-based vs full rewrite
             user_template_key = "diff_user" if diff_based_evolution else "full_rewrite_user"
             if structured_output:
-                # Config allows structured output only with diff-based evolution
-                user_template_key = "structured_diff_user"
+                user_template_key = f"structured_{user_template_key}"
 
         # Get the template
         user_template = self.template_manager.get_template(user_template_key)

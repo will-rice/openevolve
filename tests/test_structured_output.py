@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -17,7 +19,13 @@ from openevolve import process_parallel as process_parallel_module
 from openevolve.config import Config, LLMModelConfig, PromptConfig
 from openevolve.llm.ensemble import LLMEnsemble
 from openevolve.llm.openai import OpenAILLM
-from openevolve.llm.structured import CodeEdit, EditReply, EditReplyWithChangesDescription
+from openevolve.llm.structured import (
+    CodeEdit,
+    EditReply,
+    EditReplyWithChangesDescription,
+    RewriteReply,
+    RewriteReplyWithChangesDescription,
+)
 from openevolve.prompt.sampler import PromptSampler
 
 REPLY = EditReply(explanation="bump x", edits=[CodeEdit(search="x = 1", replace="x = 2")])
@@ -51,17 +59,36 @@ class TestStructuredOutputConfig(unittest.TestCase):
         )
         self.assertEqual([m.structured_output for m in config.llm.models], [True, False])
 
-    def test_requires_diff_based_evolution(self):
-        with self.assertRaisesRegex(ValueError, "structured_output=true requires"):
-            Config.from_dict(
-                {**_config_dict(structured_output=True), "diff_based_evolution": False}
-            )
+    def test_allows_full_rewrites(self):
+        config = Config.from_dict(
+            {**_config_dict(structured_output=True), "full_rewrite_probability": 0.2}
+        )
+        self.assertEqual(config.full_rewrite_probability, 0.2)
+        Config.from_dict({**_config_dict(structured_output=True), "diff_based_evolution": False})
 
-    def test_requires_no_full_rewrites(self):
-        with self.assertRaisesRegex(ValueError, "full_rewrite_probability=0"):
-            Config.from_dict(
-                {**_config_dict(structured_output=True), "full_rewrite_probability": 0.2}
+    def test_changes_description_with_rewrites_needs_every_model_structured(self):
+        for rewrites in ({"full_rewrite_probability": 0.2}, {"diff_based_evolution": False}):
+            with self.assertRaisesRegex(
+                ValueError, r"llm.structured_output=true on every model; models without it: \['b'\]"
+            ):
+                Config.from_dict(
+                    {
+                        "llm": {
+                            "structured_output": True,
+                            "models": [{"name": "a"}, {"name": "b", "structured_output": False}],
+                        },
+                        "prompt": {"programs_as_changes_description": True},
+                        **rewrites,
+                    }
+                )
+            config = Config.from_dict(
+                {
+                    **_config_dict(structured_output=True),
+                    "prompt": {"programs_as_changes_description": True},
+                    **rewrites,
+                }
             )
+            self.assertTrue(config.prompt.programs_as_changes_description)
 
     def test_a_model_with_it_off_allows_full_rewrites(self):
         config = Config.from_dict(
@@ -86,14 +113,42 @@ class TestStructuredOutputConfig(unittest.TestCase):
 
 
 class TestStructuredOutputPrompts(unittest.TestCase):
-    def _prompt(self, structured_output, **prompt_config):
+    def _prompt(self, structured_output, diff_based_evolution=True, **prompt_config):
         sampler = PromptSampler(PromptConfig(**prompt_config))
         return sampler.build_prompt(
             current_program="x = 1",
             program_metrics={"combined_score": 0.5},
             current_changes_description="1. Start",
             structured_output=structured_output,
+            diff_based_evolution=diff_based_evolution,
         )
+
+    def test_rewrite_asks_for_the_whole_program_in_code(self):
+        prompt = self._prompt(True, diff_based_evolution=False)
+        self.assertIn("complete rewritten program in `code`", prompt["user"])
+        self.assertNotIn("SEARCH", prompt["user"])
+        self.assertNotIn("# Your rewritten program here", prompt["user"])
+
+    def test_text_rewrite_keeps_the_code_block(self):
+        prompt = self._prompt(False, diff_based_evolution=False)
+        self.assertIn("# Your rewritten program here", prompt["user"])
+
+    def test_rewrite_changes_description_mode_asks_for_the_field(self):
+        prompt = self._prompt(
+            True, diff_based_evolution=False, programs_as_changes_description=True
+        )
+        for message in prompt.values():
+            self.assertNotIn("SEARCH", message)
+        self.assertIn("complete rewritten program in `code`", prompt["user"])
+        self.assertIn("`changes_description` field MUST hold this whole", prompt["user"])
+
+    def test_template_dir_overrides_the_rewrite_template(self):
+        with tempfile.TemporaryDirectory() as template_dir:
+            path = os.path.join(template_dir, "structured_full_rewrite_user.txt")
+            with open(path, "w") as f:
+                f.write("Custom rewrite of:\n{current_program}")
+            prompt = self._prompt(True, diff_based_evolution=False, template_dir=template_dir)
+        self.assertEqual(prompt["user"], "Custom rewrite of:\nx = 1")
 
     def test_diff_user_asks_for_edits_not_search_replace(self):
         prompt = self._prompt(True)
@@ -125,8 +180,8 @@ class TestStructuredOutputPrompts(unittest.TestCase):
         self.assertIn("Custom rule", prompt["system"])
 
 
-class TestStructuredOutputWorker(_WorkerTestBase):
-    """The worker applies a parsed reply's edits and description with the text path's rules"""
+class _StructuredWorkerTestBase(_WorkerTestBase):
+    """Run the worker with a structured model sampled"""
 
     def _run(self, reply, llm_error=None):
         self.llm_response = None if reply is None else reply.model_dump_json()
@@ -151,15 +206,19 @@ class TestStructuredOutputWorker(_WorkerTestBase):
         ):
             return process_parallel_module._run_iteration_worker(3, self.snapshot, "parent", [])
 
+    def _use_changes_description(self):
+        self.config.prompt.programs_as_changes_description = True
+        self.snapshot["programs"]["parent"]["changes_description"] = "1. Old"
+
+
+class TestStructuredOutputWorker(_StructuredWorkerTestBase):
+    """The worker applies a parsed reply's edits and description with the text path's rules"""
+
     def _reply(self, *edits, **fields):
         edits = [CodeEdit(search=search, replace=replace) for search, replace in edits]
         if self.config.prompt.programs_as_changes_description:
             return EditReplyWithChangesDescription(explanation="why", edits=edits, **fields)
         return EditReply(explanation="why", edits=edits)
-
-    def _use_changes_description(self):
-        self.config.prompt.programs_as_changes_description = True
-        self.snapshot["programs"]["parent"]["changes_description"] = "1. Old"
 
     def test_edits_are_applied_and_evaluated(self):
         result = self._run(self._reply(("x = 1", "x = 2")))
@@ -253,6 +312,76 @@ class TestStructuredOutputWorker(_WorkerTestBase):
         self.assertIn("the whole updated changes description", messages[2]["content"])
         self.assertEqual(self.evaluated_code(), "x = 2\ny = 1")
         self.assertEqual(result.child_program_dict["changes_description"], "1. Bump x")
+        self.assertEqual(result.llm_response, fixed.model_dump_json())
+
+
+class TestStructuredRewriteWorker(_StructuredWorkerTestBase):
+    """A full-rewrite iteration with a structured model evaluates the reply's `code`"""
+
+    def setUp(self):
+        super().setUp()
+        self.config.diff_based_evolution = False
+
+    def _rewrite(self, code, **fields):
+        if self.config.prompt.programs_as_changes_description:
+            return RewriteReplyWithChangesDescription(explanation="why", code=code, **fields)
+        return RewriteReply(explanation="why", code=code)
+
+    def test_code_is_evaluated(self):
+        result = self._run(self._rewrite("x = 5\ny = 1"))
+        self.assertIsNone(result.error)
+        self.assertEqual(self.evaluated_code(), "x = 5\ny = 1")
+        self.assertEqual(result.child_program_dict["metadata"]["changes"], "Full rewrite")
+        self.assertEqual(self.sampler.build_prompt.call_args.kwargs["structured_output"], True)
+        self.assertFalse(self.sampler.build_prompt.call_args.kwargs["diff_based_evolution"])
+        kwargs = self.llm.generate_structured_with_context.call_args.kwargs
+        self.assertIs(kwargs["output_type"], RewriteReply)
+        self.llm.generate_with_context.assert_not_called()
+
+    def test_identical_code_is_rejected(self):
+        result = self._run(self._rewrite("x = 1\ny = 1"))
+        self.assert_rejected(result, "Rewrite is identical to the parent program")
+
+    def test_empty_code_is_rejected(self):
+        result = self._run(self._rewrite(""))
+        self.assert_rejected(result, "No valid code found in response")
+
+    def test_changes_description_is_the_field(self):
+        self._use_changes_description()
+        result = self._run(self._rewrite("x = 5\ny = 1", changes_description="1. Set x to 5"))
+        self.assertIsNone(result.error)
+        self.assertEqual(self.evaluated_code(), "x = 5\ny = 1")
+        self.assertEqual(result.child_program_dict["changes_description"], "1. Set x to 5")
+        kwargs = self.llm.generate_structured_with_context.call_args.kwargs
+        self.assertIs(kwargs["output_type"], RewriteReplyWithChangesDescription)
+
+    def test_unchanged_changes_description_is_rejected(self):
+        self._use_changes_description()
+        result = self._run(self._rewrite("x = 5\ny = 1", changes_description="1. Old  "))
+        self.assert_rejected(result, "changes_description was not updated or empty")
+
+    def test_empty_changes_description_is_rejected(self):
+        self._use_changes_description()
+        result = self._run(self._rewrite("x = 5\ny = 1", changes_description=" \n"))
+        self.assert_rejected(result, "changes_description was not updated or empty")
+
+    def test_failed_check_asks_for_the_whole_program_again(self):
+        self._use_changes_description()
+        first = self._rewrite("x = z\ny = 1", changes_description="1. Use z")
+        fixed = self._rewrite("x = 5\ny = 1", changes_description="1. Set x to 5")
+        self.evaluator.check_program.side_effect = ["F821 undefined name 'z'", ""]
+        result = self._run(fixed, llm_error=[first, fixed])
+        self.assertIsNone(result.error)
+        messages = self.llm.generate_structured_with_context.await_args.kwargs["messages"]
+        self.assertEqual(messages[1], {"role": "assistant", "content": first.model_dump_json()})
+        self.assertIn("F821 undefined name 'z'", messages[2]["content"])
+        self.assertIn(
+            "Give the whole rewritten program again and the whole updated changes description",
+            messages[2]["content"],
+        )
+        self.assertNotIn("complete set of changes", messages[2]["content"])
+        self.assertEqual(self.evaluated_code(), "x = 5\ny = 1")
+        self.assertEqual(result.child_program_dict["changes_description"], "1. Set x to 5")
         self.assertEqual(result.llm_response, fixed.model_dump_json())
 
 

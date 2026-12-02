@@ -22,7 +22,12 @@ from openevolve.llm.codex_app_server import (
     CodexAuthError,
     init_codex_app_server_client,
 )
-from openevolve.llm.structured import EditReply, EditReplyWithChangesDescription
+from openevolve.llm.structured import (
+    EditReply,
+    EditReplyWithChangesDescription,
+    RewriteReply,
+    RewriteReplyWithChangesDescription,
+)
 
 # The final message of a real `codex app-server` turn (codex-cli 0.172.0, gpt-6-luna)
 # whose turn/start carried EditReplyWithChangesDescription's schema as its outputSchema
@@ -574,6 +579,19 @@ class TestStructuredOutput(unittest.TestCase):
         schema = EditReplyWithChangesDescription.model_json_schema()
         self.assertIs(schema["additionalProperties"], False)
         self.assertIs(schema["$defs"]["CodeEdit"]["additionalProperties"], False)
+
+    def test_rewrite_schemas_are_strict(self):
+        # The same refusal applies to the full-rewrite replies; strict schemas also need
+        # every property listed as required
+        for output_type, fields in (
+            (RewriteReply, ["explanation", "code"]),
+            (RewriteReplyWithChangesDescription, ["explanation", "code", "changes_description"]),
+        ):
+            schema = output_type.model_json_schema()
+            self.assertIs(schema["additionalProperties"], False)
+            self.assertEqual(list(schema["properties"]), fields)
+            self.assertEqual(schema["required"], fields)
+            self.assertNotIn("$defs", schema)
 
     def test_text_turn_has_no_output_schema(self):
         _, fake, _ = run_generate()

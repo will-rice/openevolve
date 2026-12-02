@@ -80,11 +80,11 @@ evolution_trace:
   include_failures: true         # Also log failed iterations to <trace name>_failures.jsonl
 ```
 
-### Structured diff replies
+### Structured replies
 
 ```yaml
 llm:
-  structured_output: true        # Diff replies as a JSON object instead of SEARCH/REPLACE text
+  structured_output: true        # Replies as a JSON object instead of SEARCH/REPLACE text or a code block
   models:
     - name: "model-a"
     - name: "model-b"
@@ -94,17 +94,23 @@ llm:
 With `llm.structured_output`, a diff iteration asks the sampled model for an object with an
 `explanation` and a list of `edits` (`search`, `replace`) through the OpenAI SDK's structured
 outputs (`chat.completions.parse`, or `responses.parse` with `api_type: responses`), and
-applies the edits as it would SEARCH/REPLACE blocks. With
-`prompt.programs_as_changes_description`, the object also has a required
+applies the edits as it would SEARCH/REPLACE blocks. A full-rewrite iteration
+(`diff_based_evolution: false`, or one drawn by `full_rewrite_probability`) asks instead for an
+`explanation` and the whole new program in `code`. With
+`prompt.programs_as_changes_description`, either object also has a required
 `changes_description` field holding the whole updated description, so a reply cannot leave
-it out. The prompt uses the `structured_diff_user`,
+it out. The prompt uses the `structured_diff_user`, `structured_full_rewrite_user`,
 `structured_system_message_changes_description` and
 `structured_user_message_with_changes_description` templates, which a `template_dir` can
-override like the others; the reply is stored as its JSON in prompt logs and the evolution
-trace.
+override like the others (a `structured_full_rewrite_user.txt` in it replaces the rewrite
+one); the reply is stored as its JSON in prompt logs and the evolution trace.
 
-It requires `diff_based_evolution: true`, `full_rewrite_probability: 0`, the OpenAI provider
-and no `manual_mode`, and an endpoint that supports JSON-schema response formats.
+It requires the OpenAI or codex_app_server provider, no `manual_mode`, and an endpoint that
+supports JSON-schema response formats.
+
+`prompt.programs_as_changes_description` with full rewrites needs `structured_output: true`
+on every model in `llm.models`: a plain-text rewrite cannot reliably update the code and the
+description together, so without it the combination is refused.
 
 ## Feature Engineering
 

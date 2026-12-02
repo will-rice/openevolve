@@ -59,9 +59,10 @@ llm:
   retries: 3                          # Number of retries for failed requests
   retry_delay: 5                      # Delay between retries in seconds
 
-  # Ask for diff replies as a JSON object (structured outputs) instead of
-  # SEARCH/REPLACE text; needs diff_based_evolution, full_rewrite_probability 0 and the
-  # OpenAI or codex_app_server provider. A model in `models` may set its own value.
+  # Ask for replies as a JSON object (structured outputs) instead of SEARCH/REPLACE
+  # text or a rewrite's code block; needs the OpenAI or codex_app_server provider. A model
+  # in `models` may set its own value. Lets prompt.programs_as_changes_description run
+  # with full rewrites when every model has it.
   structured_output: false
 
 # Prompt configuration

@@ -407,7 +407,10 @@ class TestWorkerCodeCheck(_WorkerTestBase):
             retry = messages[2 + 2 * index]
             self.assertEqual(retry["role"], "user")
             self.assertIn(LINT, retry["content"])
-            self.assertIn("original parent program", retry["content"])
+            if self.config.diff_based_evolution:
+                self.assertIn("original parent program", retry["content"])
+            else:
+                self.assertIn("Give the whole rewritten program again", retry["content"])
 
     def test_retries_default_to_one(self):
         self.assertEqual(Config().code_check_retries, 1)
