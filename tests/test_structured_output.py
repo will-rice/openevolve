@@ -10,6 +10,7 @@ try:
 except ImportError:
     import httpx2 as httpx
 import openai
+from pydantic import ValidationError
 from test_diff_format_validation_worker import MODEL, USAGE, _WorkerTestBase
 
 from openevolve import process_parallel as process_parallel_module
@@ -198,8 +199,10 @@ class TestStructuredOutputWorker(_WorkerTestBase):
         self.assertIsNone(result.error)
         self.assertEqual(self.evaluated_code(), "x = 2\ny = 3")
 
-    def test_no_edits_is_rejected(self):
-        self.assert_rejected(self._run(self._reply()), "No valid diffs found in response")
+    def test_a_reply_needs_an_edit(self):
+        # A reply that explains a change but carries no edit changes nothing
+        with self.assertRaises(ValidationError):
+            self._reply()
 
     def test_no_matching_edit_is_rejected(self):
         result = self._run(self._reply(("z = 1", "z = 2")))
@@ -338,6 +341,18 @@ class TestStructuredOutputOpenAI(unittest.TestCase):
         self.assertEqual(request["response_format"]["json_schema"]["name"], "EditReply")
         self.assertEqual(request["messages"][0], {"role": "system", "content": "system"})
         self.assertEqual(request["max_tokens"], 100)
+
+    def test_schema_requires_an_edit(self):
+        endpoint = _Endpoint(_chat_completion())
+        _generate(_make_llm("chat_completions", endpoint))
+        schema = endpoint.requests[0]["response_format"]["json_schema"]["schema"]
+        self.assertEqual(schema["properties"]["edits"]["minItems"], 1)
+
+    def test_reply_without_edits_fails_validation(self):
+        empty = json.dumps({"explanation": "I rewrote it.", "edits": []})
+        llm = _make_llm("chat_completions", _Endpoint(_chat_completion(empty)))
+        with self.assertRaises(ValidationError):
+            _generate(llm)
 
     def test_chat_completions_usage_is_recorded(self):
         llm = _make_llm("chat_completions", _Endpoint(_chat_completion()))

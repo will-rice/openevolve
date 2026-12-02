@@ -28,10 +28,11 @@ class EditReply(BaseModel):
 
     explanation: str = Field(description="Your reasoning and what the edits change.")
     edits: List[CodeEdit] = Field(
+        min_length=1,
         description=(
             "Targeted edits to the current program, applied in order. Do not rewrite the "
             "entire program."
-        )
+        ),
     )
 
 
