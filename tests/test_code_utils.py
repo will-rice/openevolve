@@ -6,7 +6,6 @@ import unittest
 
 from openevolve.utils.code_utils import (
     _format_block_lines,
-    _split_evolve_regions,
     apply_diff,
     apply_diff_blocks,
     enforce_evolve_blocks,
@@ -15,6 +14,7 @@ from openevolve.utils.code_utils import (
     format_diff_summary,
     parse_evolve_blocks,
     parse_full_rewrite,
+    split_evolve_regions,
 )
 
 
@@ -547,7 +547,7 @@ class TestNamedEvolveBlocks(unittest.TestCase):
         return self.PARENT.replace("= 1", "= 2")
 
     def test_named_markers_parse(self):
-        _, blocks, names = _split_evolve_regions(self.PARENT)
+        _, blocks, names = split_evolve_regions(self.PARENT)
         self.assertEqual(names, ["MAIN", "END", "MAIN"])
         self.assertEqual(blocks, [["main = 1"], ["end = 1"], ["main2 = 1"]])
         self.assertEqual(
@@ -564,7 +564,7 @@ class TestNamedEvolveBlocks(unittest.TestCase):
             "x = 0  # EVOLVE-BLOCK-START",
         ]:
             with self.subTest(start=start):
-                _, _, names = _split_evolve_regions(f"{start}\nb\n# EVOLVE-BLOCK-END")
+                _, _, names = split_evolve_regions(f"{start}\nb\n# EVOLVE-BLOCK-END")
                 self.assertEqual(names, [None])
 
     def test_set_keeps_its_blocks_and_restores_the_rest(self):
@@ -635,7 +635,7 @@ class TestNamedEvolveBlocks(unittest.TestCase):
         for case, (code, message) in cases.items():
             with self.subTest(case=case):
                 with self.assertRaisesRegex(ValueError, message):
-                    _split_evolve_regions(code)
+                    split_evolve_regions(code)
 
 
 class TestFormatDiffSummary(unittest.TestCase):

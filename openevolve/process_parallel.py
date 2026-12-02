@@ -134,16 +134,33 @@ def _iteration_rng(config: Config, iteration: int, purpose: str) -> random.Rando
 
 
 def _choose_editable_blocks(
-    config: Config, iteration: int, evolution_mode: str
+    config: Config, iteration: int, evolution_mode: str, parent_code: str
 ) -> Optional[List[str]]:
-    """Draw the evolve_block_sets entry whose blocks a diff iteration may edit, uniformly.
+    """Draw, uniformly, the evolve_block_sets entry whose blocks a diff iteration may edit,
+    among the entries whose block names all exist in the parent.
 
-    None means every block is editable: no sets are configured, or the iteration is a full
-    rewrite, which is never restricted"""
+    None means every block is editable: no sets are configured, the iteration is a full
+    rewrite (never restricted), or no set fits the parent, e.g. a rewrite that dropped or
+    renamed the named blocks
+
+    Raises:
+        ValueError: the parent's EVOLVE-BLOCK markers are malformed
+    """
     if evolution_mode != EVOLUTION_MODE_DIFF or not config.evolve_block_sets:
         return None
+    from openevolve.utils.code_utils import split_evolve_regions
+
+    try:
+        _, _, parent_names = split_evolve_regions(parent_code)
+    except ValueError as exc:
+        raise ValueError(f"The parent program's EVOLVE-BLOCK markers are malformed: {exc}") from exc
+    eligible = [
+        block_set for block_set in config.evolve_block_sets if set(block_set) <= set(parent_names)
+    ]
+    if not eligible:
+        return None
     rng = _iteration_rng(config, iteration, "evolve_block_set")
-    return list(rng.choice(config.evolve_block_sets))
+    return list(rng.choice(eligible))
 
 
 def _prompt_template_key(evolution_mode: Optional[str]) -> str:
@@ -260,13 +277,10 @@ def _run_iteration_worker(
     """Run a single iteration in a worker process"""
     try:
         evolution_mode = _choose_evolution_mode(_worker_config, iteration)
-        editable_blocks = _choose_editable_blocks(_worker_config, iteration, evolution_mode)
     except Exception as e:
         logger.exception(f"Error choosing evolution mode in worker iteration {iteration}")
         return SerializableResult(error=str(e), iteration=iteration)
-    result = _run_iteration(
-        iteration, db_snapshot, parent_id, inspiration_ids, evolution_mode, editable_blocks
-    )
+    result = _run_iteration(iteration, db_snapshot, parent_id, inspiration_ids, evolution_mode)
     # Recorded on failures too, so parse/compile failure rates can be compared per mode
     result.evolution_mode = evolution_mode
     return result
@@ -278,10 +292,8 @@ def _run_iteration(
     parent_id: str,
     inspiration_ids: List[str],
     evolution_mode: str,
-    editable_blocks: Optional[List[str]],
 ) -> SerializableResult:
-    """Run one iteration, prompting and parsing as `evolution_mode` says, and keeping edits
-    only inside the evolve blocks named in `editable_blocks` (None: every block)"""
+    """Run one iteration, prompting and parsing as `evolution_mode` says"""
     diff_based = evolution_mode == EVOLUTION_MODE_DIFF
     try:
         # Lazy initialization
@@ -292,6 +304,10 @@ def _run_iteration(
         programs = {pid: Program(**prog_dict) for pid, prog_dict in db_snapshot["programs"].items()}
 
         parent = programs[parent_id]
+        # Drawn once, so the prompt and every code-check retry use the same set
+        editable_blocks = _choose_editable_blocks(
+            _worker_config, iteration, evolution_mode, parent.code
+        )
         inspirations = [programs[pid] for pid in inspiration_ids if pid in programs]
 
         # Get parent artifacts if available
@@ -537,8 +553,17 @@ def _run_iteration(
                     error="changes_description was not updated or empty, program is discarded"
                 )
 
-            # Revert diff edits made outside the editable EVOLVE-BLOCK regions if configured;
-            # a full rewrite is a free redesign and is never restricted
+            # A full rewrite is a free redesign and may drop the markers, but must not leave
+            # them malformed, so every stored program can be a diff iteration's parent
+            if _worker_config.enforce_evolve_blocks and not diff_based:
+                from openevolve.utils.code_utils import split_evolve_regions
+
+                try:
+                    split_evolve_regions(child_code)
+                except ValueError as exc:
+                    return _reject(error=f"The rewrite's EVOLVE-BLOCK markers are malformed: {exc}")
+
+            # Revert diff edits made outside the editable EVOLVE-BLOCK regions if configured
             if _worker_config.enforce_evolve_blocks and diff_based:
                 from openevolve.utils.code_utils import enforce_evolve_blocks
 

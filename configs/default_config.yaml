@@ -17,7 +17,8 @@ max_code_length: 10000                # Maximum allowed code length in character
 enforce_evolve_blocks: false          # Revert a diff's edits outside EVOLVE-BLOCK-START/END markers
                                       # (full rewrites are never restricted)
 evolve_block_sets: []                 # Lists of block names; each diff iteration may edit only the
-                                      # blocks of one set drawn uniformly (needs enforce_evolve_blocks)
+                                      # blocks of one set drawn uniformly among those the parent has
+                                      # (none fits: unscoped; needs enforce_evolve_blocks)
 reject_unchanged_metrics: false       # Discard a child whose metrics equal its parent's exactly
 reject_failed_evaluations: false      # Discard a child whose evaluation failed
 code_check_retries: 1                 # When the evaluation file defines check(), re-ask the model this many

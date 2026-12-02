@@ -66,7 +66,7 @@ def parse_evolve_blocks(code: str) -> List[Tuple[int, int, str]]:
     return blocks
 
 
-def _split_evolve_regions(
+def split_evolve_regions(
     code: str,
 ) -> Tuple[List[List[str]], List[List[str]], List[Optional[str]]]:
     """
@@ -146,7 +146,7 @@ def enforce_evolve_blocks(
             edits cannot be mapped back.
     """
     try:
-        outside, original_blocks, names = _split_evolve_regions(original_code)
+        outside, original_blocks, names = split_evolve_regions(original_code)
     except ValueError as exc:
         raise ValueError(f"The parent program's EVOLVE-BLOCK markers are malformed: {exc}") from exc
     if editable is not None:
@@ -165,7 +165,7 @@ def enforce_evolve_blocks(
         else f"expected {len(names)} evolve block(s) named {names}"
     )
     try:
-        _, proposed_blocks, proposed_names = _split_evolve_regions(new_code)
+        _, proposed_blocks, proposed_names = split_evolve_regions(new_code)
     except ValueError as exc:
         raise ValueError(
             f"EVOLVE-BLOCK markers were changed or removed ({exc}); {expected}"

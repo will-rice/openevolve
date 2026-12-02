@@ -530,7 +530,9 @@ class TestWorkerEvolveBlockSets(_WorkerTestBase):
                 editable = result.child_program_dict["metadata"]["editable_blocks"]
                 self.assertEqual(
                     editable,
-                    process_parallel_module._choose_editable_blocks(self.config, iteration, "diff"),
+                    process_parallel_module._choose_editable_blocks(
+                        self.config, iteration, "diff", SETS_PARENT
+                    ),
                 )
                 drawn.add(tuple(editable))
                 self.assertIn(
@@ -565,10 +567,55 @@ class TestWorkerEvolveBlockSets(_WorkerTestBase):
         self.assertIn("EVOLVE-BLOCK markers were changed or removed", result.error)
         self.evaluator.evaluate_program.assert_not_called()
 
-    def test_set_naming_a_missing_block_is_rejected(self):
-        self.config.evolve_block_sets = [["TAIL"]]
+    def test_parent_with_all_blocks_draws_from_all_sets(self):
+        drawn = {
+            tuple(
+                process_parallel_module._choose_editable_blocks(self.config, i, "diff", SETS_PARENT)
+            )
+            for i in range(40)
+        }
+        self.assertEqual(drawn, {("MAIN",), ("END",), ("MAIN", "END")})
+
+    def test_draws_only_sets_the_parent_fully_has(self):
+        self.config.evolve_block_sets = [["MAIN"], ["MAIN", "TAIL"], ["TAIL"], ["END"]]
+        drawn = {
+            tuple(
+                process_parallel_module._choose_editable_blocks(self.config, i, "diff", SETS_PARENT)
+            )
+            for i in range(40)
+        }
+        self.assertEqual(drawn, {("MAIN",), ("END",)})
+
+    def test_parent_without_named_blocks_gets_unscoped_diffs(self):
+        # e.g. a rewrite that dropped the block names
+        unnamed = SETS_PARENT.replace(" MAIN\n", "\n").replace(" END\n", "\n")
+        unnamed = unnamed.replace("# EVOLVE-BLOCK-END END", "# EVOLVE-BLOCK-END")
+        self.assertNotIn("MAIN", unnamed)
+        self.snapshot["programs"]["parent"]["code"] = unnamed
         result = self._run(EDIT_ALL)
-        self.assertIn("names block(s) ['TAIL'] that the parent program lacks", result.error)
+        self.assertIsNone(result.error)
+        self.assertIsNone(result.child_program_dict["metadata"]["editable_blocks"])
+        self.assertIn(
+            "features are valuable.\n\nYou MUST use the exact SEARCH/REPLACE",
+            result.prompt["user"],
+        )
+        self.assertEqual(
+            self.evaluated_code(),
+            unnamed.replace("main = 1", "main = 2").replace("end = 1", "end = 2"),
+        )
+
+    def test_parent_without_any_blocks_gets_unscoped_diffs(self):
+        self.snapshot["programs"]["parent"]["code"] = "main = 1\nend = 1"
+        result = self._run(_diff("main = 1", "main = 2"))
+        self.assertIsNone(result.error)
+        self.assertIsNone(result.child_program_dict["metadata"]["editable_blocks"])
+        self.assertEqual(self.evaluated_code(), "main = 2\nend = 1")
+
+    def test_rewrite_with_malformed_markers_is_rejected(self):
+        self.config.diff_based_evolution = False
+        rewrite = "# EVOLVE-BLOCK-START MAIN\nmain = 9\n# EVOLVE-BLOCK-END END"
+        result = self._run(f"```python\n{rewrite}\n```")
+        self.assertIn("The rewrite's EVOLVE-BLOCK markers are malformed", result.error)
         self.evaluator.evaluate_program.assert_not_called()
 
     def test_full_rewrite_is_not_restricted(self):
@@ -597,7 +644,7 @@ class TestWorkerEvolveBlockSets(_WorkerTestBase):
     def test_seeded_draw_is_reproducible(self):
         draws = [
             [
-                process_parallel_module._choose_editable_blocks(self.config, i, "diff")
+                process_parallel_module._choose_editable_blocks(self.config, i, "diff", SETS_PARENT)
                 for i in range(20)
             ]
             for _ in range(2)
@@ -605,12 +652,14 @@ class TestWorkerEvolveBlockSets(_WorkerTestBase):
         self.assertEqual(draws[0], draws[1])
         self.config.random_seed = 7
         reseeded = [
-            process_parallel_module._choose_editable_blocks(self.config, i, "diff")
+            process_parallel_module._choose_editable_blocks(self.config, i, "diff", SETS_PARENT)
             for i in range(20)
         ]
         self.assertNotEqual(draws[0], reseeded)
         self.assertIsNone(
-            process_parallel_module._choose_editable_blocks(self.config, 0, "full_rewrite")
+            process_parallel_module._choose_editable_blocks(
+                self.config, 0, "full_rewrite", SETS_PARENT
+            )
         )
 
 

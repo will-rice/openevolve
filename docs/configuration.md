@@ -86,19 +86,21 @@ evolution_trace:
 `enforce_evolve_blocks` applies to diff iterations only. A full rewrite is a free redesign
 and is never restricted, so it may move or drop the markers; upstream OpenEvolve also
 enforced the blocks on rewrites. A diff that removes, renames, reorders or adds blocks is
-rejected, as are a parent program with malformed markers (unmatched, nested, or an END
-whose name differs from its START's).
+rejected, as is a rewrite whose markers are malformed (unmatched, nested, or an END whose
+name differs from its START's), so every stored program can be a diff's parent.
 
 Markers may carry a name, `# EVOLVE-BLOCK-START MAIN` ... `# EVOLVE-BLOCK-END MAIN`
 (`[A-Za-z0-9_]+`; several blocks may share one). With `evolve_block_sets`, each diff
-iteration draws one set uniformly (seeded from `random_seed` and the iteration), keeps the
+iteration draws one set uniformly (seeded from `random_seed` and the iteration) among the sets
+whose blocks all exist in the parent, keeps the
 model's edits only inside the blocks named in it, and restores every other block and
 everything outside the blocks from the parent. The default diff templates tell the model
 its set through the `{editable_blocks}` placeholder, e.g. "This request may change only the
 code inside the EVOLVE-BLOCK regions named MAIN and END; changes anywhere else are
 discarded." (the `editable_blocks` fragment); a `template_dir` template can place the same
-placeholder, which renders empty when no sets are configured. A drawn set naming a block the
-parent lacks rejects the iteration. The set is saved as `metadata["editable_blocks"]` on each
+placeholder, which renders empty when no sets are configured. When no set fits the parent
+(say, a rewrite dropped or renamed the named blocks), the iteration is unscoped: every block
+is editable and the placeholder renders empty. The set is saved as `metadata["editable_blocks"]` on each
 program and in the evolution trace.
 
 ### Structured replies

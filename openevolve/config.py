@@ -508,12 +508,12 @@ class Config:
     max_code_length: int = 10000
     # Revert a diff iteration's edits outside the EVOLVE-BLOCK-START/END regions. Full
     # rewrites are never restricted (upstream OpenEvolve enforced them too): a rewrite is a free
-    # redesign
+    # redesign, which may drop the markers but is rejected if it leaves them malformed
     enforce_evolve_blocks: bool = False
     # Sets of evolve block names (`# EVOLVE-BLOCK-START <name>`). Each diff iteration draws one
-    # set uniformly, is told its names in the prompt ({editable_blocks}), and keeps edits only
-    # inside the blocks with those names. Empty: every block is editable. Needs
-    # enforce_evolve_blocks
+    # set uniformly among those whose blocks all exist in the parent, is told its names in the
+    # prompt ({editable_blocks}), and keeps edits only inside the blocks with those names.
+    # Empty, or no set fits the parent: every block is editable. Needs enforce_evolve_blocks
     evolve_block_sets: List[List[str]] = field(default_factory=list)
     # Discard a child whose evaluation returns exactly its parent's metrics: its edits
     # changed code that does not change what the evaluator measures
