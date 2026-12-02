@@ -47,9 +47,13 @@ import subprocess
 import threading
 import time
 from collections import deque
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Type, TypeVar
+
+from pydantic import BaseModel
 
 from openevolve.llm.base import LLMInterface
+
+ReplyT = TypeVar("ReplyT", bound=BaseModel)
 
 logger = logging.getLogger(__name__)
 
@@ -236,6 +240,35 @@ class CodexAppServerLLM(LLMInterface):
     async def generate_with_context(
         self, system_message: str, messages: List[Dict[str, str]], **kwargs
     ) -> str:
+        return await self._generate(system_message, messages, None, kwargs)
+
+    async def generate_structured_with_context(
+        self,
+        system_message: str,
+        messages: List[Dict[str, str]],
+        output_type: Type[ReplyT],
+        **kwargs,
+    ) -> ReplyT:
+        """Run the turn with `output_type`'s JSON schema as the turn's outputSchema, which
+        the app-server enforces as a strict structured output, and return the reply parsed
+        into `output_type` (llm.structured_output).
+
+        Raises:
+            pydantic.ValidationError: The final message does not parse into `output_type`
+        """
+        text = await self._generate(
+            system_message, messages, output_type.model_json_schema(), kwargs
+        )
+        return output_type.model_validate_json(text)
+
+    async def _generate(
+        self,
+        system_message: str,
+        messages: List[Dict[str, str]],
+        output_schema: Optional[Dict[str, Any]],
+        kwargs: Dict[str, Any],
+    ) -> str:
+        """One turn with retries; the final agent message's text"""
         user_content = "\n\n".join(
             m.get("content", "") for m in messages if m.get("role") == "user"
         )
@@ -249,7 +282,9 @@ class CodexAppServerLLM(LLMInterface):
         for attempt in range(retries + 1):
             try:
                 return await asyncio.wait_for(
-                    loop.run_in_executor(None, lambda: self._run_app_server(prompt, timeout)),
+                    loop.run_in_executor(
+                        None, lambda: self._run_app_server(prompt, timeout, output_schema)
+                    ),
                     timeout=timeout + 30,
                 )
             except FileNotFoundError:
@@ -283,7 +318,9 @@ class CodexAppServerLLM(LLMInterface):
     def _build_command(self) -> List[str]:
         return [self.codex_bin, "app-server"]
 
-    def _run_app_server(self, prompt: str, timeout: int) -> str:
+    def _run_app_server(
+        self, prompt: str, timeout: int, output_schema: Optional[Dict[str, Any]] = None
+    ) -> str:
         deadline = time.monotonic() + timeout
         session = self._start_session()
         try:
@@ -314,6 +351,8 @@ class CodexAppServerLLM(LLMInterface):
             }
             if self.reasoning_effort is not None:
                 turn_params["effort"] = self.reasoning_effort
+            if output_schema is not None:
+                turn_params["outputSchema"] = output_schema
             session.request("turn/start", turn_params, deadline)
 
             return self._collect_response(session, deadline)

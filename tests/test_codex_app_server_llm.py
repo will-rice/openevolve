@@ -14,10 +14,22 @@ import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
+from pydantic import ValidationError
+
 from openevolve.llm.codex_app_server import (
     CodexAppServerLLM,
     CodexAuthError,
     init_codex_app_server_client,
+)
+from openevolve.config import Config
+from openevolve.llm.structured import EditReply, EditReplyWithChangesDescription
+
+# The final message of a real `codex app-server` turn (codex-cli 0.172.0, gpt-6-luna)
+# whose turn/start carried EditReplyWithChangesDescription's schema as its outputSchema
+STRUCTURED_TEXT = (
+    '{"explanation":"Update the seed value so the program prints 2.",'
+    '"edits":[{"search":"x = 1","replace":"x = 2"}],'
+    '"changes_description":"1. The seed sets x to 2, so the program prints 2."}'
 )
 
 AUTHENTICATED_ACCOUNT = {
@@ -156,7 +168,11 @@ class FakeAppServer:
                 "item/completed",
                 {
                     "threadId": "thread-123",
-                    "item": {"id": "item-0", "type": "agentMessage", "text": "hello world"},
+                    "item": {
+                        "id": "item-0",
+                        "type": "agentMessage",
+                        "text": STRUCTURED_TEXT if self.scenario == "structured" else "hello world",
+                    },
                 },
             )
             status = "interrupted" if self.scenario == "interrupted" else "completed"
@@ -199,8 +215,11 @@ def _make_cfg(**overrides):
     return cfg
 
 
-def run_generate(scenario="ok", prompt="test prompt", cfg_overrides=None, kwargs=None):
-    """Drive one generate() call against a FakeAppServer via patched Popen."""
+def run_generate(
+    scenario="ok", prompt="test prompt", cfg_overrides=None, kwargs=None, output_type=None
+):
+    """Drive one generate() call, or with `output_type` one
+    generate_structured_with_context() call, against a FakeAppServer via patched Popen."""
     fake = FakeAppServer(scenario)
     captured = {}
 
@@ -213,7 +232,14 @@ def run_generate(scenario="ok", prompt="test prompt", cfg_overrides=None, kwargs
 
     def _execute():
         try:
-            outcome["result"] = asyncio.run(llm.generate(prompt, **(kwargs or {})))
+            if output_type is None:
+                outcome["result"] = asyncio.run(llm.generate(prompt, **(kwargs or {})))
+            else:
+                outcome["result"] = asyncio.run(
+                    llm.generate_structured_with_context(
+                        "", [{"role": "user", "content": prompt}], output_type, **(kwargs or {})
+                    )
+                )
             outcome["error"] = None
         except Exception as e:  # noqa: BLE001 - tests assert on the type
             outcome["error"] = e
@@ -435,3 +461,45 @@ class TestProviderRegistry(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestStructuredOutput(unittest.TestCase):
+    """llm.structured_output through the turn's outputSchema"""
+
+    def test_reply_is_parsed_into_the_output_type(self):
+        outcome, fake, _ = run_generate(
+            scenario="structured", output_type=EditReplyWithChangesDescription
+        )
+        self.assertIsNone(outcome["error"])
+        reply = outcome["result"]
+        self.assertEqual([(e.search, e.replace) for e in reply.edits], [("x = 1", "x = 2")])
+        self.assertTrue(reply.changes_description.startswith("1. The seed sets x to 2"))
+        turn = next(p for m, p in fake.requests if m == "turn/start")
+        self.assertEqual(turn["outputSchema"], EditReplyWithChangesDescription.model_json_schema())
+
+    def test_schema_is_strict(self):
+        # The app-server refuses a schema without additionalProperties: false (400
+        # invalid_json_schema from a real turn)
+        schema = EditReplyWithChangesDescription.model_json_schema()
+        self.assertIs(schema["additionalProperties"], False)
+        self.assertIs(schema["$defs"]["CodeEdit"]["additionalProperties"], False)
+
+    def test_text_turn_has_no_output_schema(self):
+        _, fake, _ = run_generate()
+        turn = next(p for m, p in fake.requests if m == "turn/start")
+        self.assertNotIn("outputSchema", turn)
+
+    def test_reply_outside_the_type_fails_validation(self):
+        outcome, _, _ = run_generate(scenario="ok", output_type=EditReply)
+        self.assertIsInstance(outcome["error"], ValidationError)
+
+    def test_structured_output_config_accepts_the_provider(self):
+        config = Config.from_dict(
+            {
+                "llm": {
+                    "structured_output": True,
+                    "models": [{"name": "gpt-6-luna", "provider": "codex_app_server"}],
+                }
+            }
+        )
+        self.assertTrue(config.llm.models[0].structured_output)

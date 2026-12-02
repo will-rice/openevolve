@@ -8,11 +8,14 @@ descriptions are part of the JSON schema the model sees, so they carry the instr
 
 from typing import List
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class CodeEdit(BaseModel):
     """One targeted edit to the current program"""
+
+    # Strict structured outputs require additionalProperties: false on every object
+    model_config = ConfigDict(extra="forbid")
 
     search: str = Field(
         description=(
@@ -25,6 +28,8 @@ class CodeEdit(BaseModel):
 
 class EditReply(BaseModel):
     """A diff-based reply: targeted edits to the current program"""
+
+    model_config = ConfigDict(extra="forbid")
 
     explanation: str = Field(description="Your reasoning and what the edits change.")
     edits: List[CodeEdit] = Field(

@@ -70,7 +70,9 @@ class TestStructuredOutputConfig(unittest.TestCase):
         self.assertEqual(config.full_rewrite_probability, 0.2)
 
     def test_other_provider_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "needs the OpenAI provider.*'claude_code'"):
+        with self.assertRaisesRegex(
+            ValueError, "needs the OpenAI or codex_app_server.*'claude_code'"
+        ):
             Config.from_dict(_config_dict(structured_output=True, provider="claude_code"))
 
     def test_manual_mode_is_rejected(self):

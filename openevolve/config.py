@@ -99,8 +99,8 @@ class LLMModelConfig:
     manual_mode: Optional[bool] = None
     _manual_queue_dir: Optional[str] = None
 
-    # Ask for diff replies as a JSON object (OpenAI SDK structured outputs) instead of
-    # SEARCH/REPLACE text
+    # Ask for diff replies as a JSON object (the OpenAI SDK's structured outputs, or the
+    # codex app-server's outputSchema) instead of SEARCH/REPLACE text
     structured_output: Optional[bool] = None
 
     def __post_init__(self):
@@ -639,10 +639,10 @@ class Config:
                 "rewritten program)"
             )
         for model in structured_models:
-            if model.provider not in (None, "openai"):
+            if model.provider not in (None, "openai", "codex_app_server"):
                 raise ValueError(
-                    f"llm.structured_output=true needs the OpenAI provider, but model "
-                    f"{model.name!r} uses provider {model.provider!r}"
+                    f"llm.structured_output=true needs the OpenAI or codex_app_server "
+                    f"provider, but model {model.name!r} uses provider {model.provider!r}"
                 )
             if model.manual_mode:
                 raise ValueError(
