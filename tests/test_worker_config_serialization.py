@@ -55,6 +55,7 @@ class TestWorkerConfigSerialization(unittest.TestCase):
         self.config.reject_unchanged_metrics = True
         self.config.reject_failed_evaluations = True
         self.config.code_check_retries = 3
+        self.config.evaluation_retries = 2
         self.config.diff_pattern = CUSTOM_DIFF_PATTERN
         self.config.early_stopping_patience = 5
         self.config.convergence_threshold = 0.5

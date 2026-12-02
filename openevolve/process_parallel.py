@@ -47,6 +47,17 @@ CODE_CHECK_RETRY_REWRITE = (
     "Give the whole rewritten program again{changes_description}, fixing the reported problems."
 )
 CODE_CHECK_RETRY_CHANGES_DESCRIPTION = " and the whole updated changes description"
+# Sent, in the same conversation, after a reply whose program failed its evaluation
+# (utils.metrics_utils.is_failed_evaluation), with the evaluation's artifacts rendered as
+# PromptSampler renders them, and the same redo wording as CODE_CHECK_RETRY_PROMPT
+EVALUATION_RETRY_PROMPT = (
+    "The program your reply produced failed its build or evaluation:\n\n{error}\n\n"
+    "Reply again, in the same format, to the first message, fixing the error. {redo}"
+)
+EVALUATION_RETRY_PROMPT_WITHOUT_ARTIFACTS = (
+    "The program your reply produced failed its evaluation.\n\n"
+    "Reply again, in the same format, to the first message, fixing the error. {redo}"
+)
 
 _worker_event_loop = None
 
@@ -397,8 +408,19 @@ def _run_iteration(
                 target_island=db_snapshot.get("sampling_island"),
             )
 
+        import uuid
+
+        # What a retry (failed code check or evaluation) asks the model to send again
+        redo = (CODE_CHECK_RETRY_DIFF if diff_based else CODE_CHECK_RETRY_REWRITE).format(
+            changes_description=(
+                CODE_CHECK_RETRY_CHANGES_DESCRIPTION
+                if _worker_config.prompt.programs_as_changes_description
+                else ""
+            )
+        )
         messages = [{"role": "user", "content": prompt["user"]}]
         checks_failed = 0
+        evaluations_failed = 0
         while True:
             # Generate code modification (sync wrapper for async)
             try:
@@ -436,7 +458,7 @@ def _run_iteration(
                         )
                     )
                 usage = getattr(_worker_llm_ensemble, "last_usage", None)
-                if checks_failed == 0:
+                if len(messages) == 1:
                     token_usage = usage
                 elif isinstance(usage, dict):
                     # Every request of the iteration counts; the cut-off note in _reject is
@@ -589,46 +611,54 @@ def _run_iteration(
                 )
 
             check_messages = _worker_evaluator.check_program(child_code)
-            if not check_messages:
-                break
-            if checks_failed == _worker_config.code_check_retries:
-                return _reject(error=f"Code check failed: {check_messages}")
-            checks_failed += 1
-            logger.info(
-                f"Iteration {iteration}: code check failed, asking the model again "
-                f"({checks_failed}/{_worker_config.code_check_retries})"
-            )
+            if check_messages:
+                if checks_failed == _worker_config.code_check_retries:
+                    return _reject(error=f"Code check failed: {check_messages}")
+                checks_failed += 1
+                logger.info(
+                    f"Iteration {iteration}: code check failed, asking the model again "
+                    f"({checks_failed}/{_worker_config.code_check_retries})"
+                )
+                retry_message = CODE_CHECK_RETRY_PROMPT.format(
+                    check_messages=check_messages, redo=redo
+                )
+            else:
+                # Evaluate the child program; a fresh id per evaluation, since the
+                # evaluator keys a program's pending artifacts by it
+                child_id = str(uuid.uuid4())
+                child_metrics = _run_worker_async(
+                    _worker_evaluator.evaluate_program(child_code, child_id)
+                )
+                # The evaluator's own LLM calls (use_llm_feedback) are part of this
+                # iteration's usage
+                evaluator_llm = getattr(_worker_evaluator, "llm_ensemble", None)
+                token_usage = add_usage(token_usage, take_usage(evaluator_llm))
+
+                # Get artifacts (popped, so a superseded child's never reach the kept one)
+                artifacts = _worker_evaluator.get_pending_artifacts(child_id)
+                if (
+                    not is_failed_evaluation(child_metrics)
+                    or evaluations_failed == _worker_config.evaluation_retries
+                ):
+                    break
+                evaluations_failed += 1
+                logger.info(
+                    f"Iteration {iteration}: evaluation failed, asking the model again "
+                    f"({evaluations_failed}/{_worker_config.evaluation_retries})"
+                )
+                retry_message = (
+                    EVALUATION_RETRY_PROMPT.format(
+                        error=_worker_prompt_sampler._render_artifacts(artifacts), redo=redo
+                    )
+                    if artifacts
+                    else EVALUATION_RETRY_PROMPT_WITHOUT_ARTIFACTS.format(redo=redo)
+                )
             # Appended, so the earlier turns stay a stable prefix for the provider's cache
             messages = messages + [
                 {"role": "assistant", "content": llm_response},
-                {
-                    "role": "user",
-                    "content": CODE_CHECK_RETRY_PROMPT.format(
-                        check_messages=check_messages,
-                        redo=(
-                            CODE_CHECK_RETRY_DIFF if diff_based else CODE_CHECK_RETRY_REWRITE
-                        ).format(
-                            changes_description=(
-                                CODE_CHECK_RETRY_CHANGES_DESCRIPTION
-                                if _worker_config.prompt.programs_as_changes_description
-                                else ""
-                            )
-                        ),
-                    ),
-                },
+                {"role": "user", "content": retry_message},
             ]
 
-        # Evaluate the child program
-        import uuid
-
-        child_id = str(uuid.uuid4())
-        child_metrics = _run_worker_async(_worker_evaluator.evaluate_program(child_code, child_id))
-        # The evaluator's own LLM calls (use_llm_feedback) are part of this iteration's usage
-        evaluator_llm = getattr(_worker_evaluator, "llm_ensemble", None)
-        token_usage = add_usage(token_usage, take_usage(evaluator_llm))
-
-        # Get artifacts
-        artifacts = _worker_evaluator.get_pending_artifacts(child_id)
         if _worker_config.reject_failed_evaluations and is_failed_evaluation(child_metrics):
             return _reject(error="Evaluation failed")
         if _worker_config.reject_unchanged_metrics and child_metrics == parent.metrics:

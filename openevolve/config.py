@@ -525,6 +525,10 @@ class Config:
     # child that fails it is sent back to the same model with the check's messages before
     # the child is discarded
     code_check_retries: int = 1
+    # The times a child whose evaluation failed (utils.metrics_utils.is_failed_evaluation)
+    # is sent back to the same model with the evaluation's artifacts and re-evaluated; once
+    # they are spent, the failed child is kept or rejected as reject_failed_evaluations says
+    evaluation_retries: int = 0
     diff_pattern: str = r"<<<<<<< SEARCH\n(.*?)=======\n(.*?)>>>>>>> REPLACE"
 
     # Early stopping settings
@@ -637,10 +641,11 @@ class Config:
     def validate_evolution_mode(self) -> None:
         """Check that diff_based_evolution, full_rewrite_probability,
         prompt.programs_as_changes_description, llm.structured_output and evolve_block_sets
-        agree, and that code_check_retries is a non-negative count"""
-        retries = self.code_check_retries
-        if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
-            raise ValueError(f"code_check_retries must be an integer >= 0, got {retries!r}")
+        agree, and that code_check_retries and evaluation_retries are non-negative counts"""
+        for name in ("code_check_retries", "evaluation_retries"):
+            retries = getattr(self, name)
+            if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
+                raise ValueError(f"{name} must be an integer >= 0, got {retries!r}")
         p = self.full_rewrite_probability
         if isinstance(p, bool) or not isinstance(p, (int, float)) or not 0.0 <= p <= 1.0:
             raise ValueError(f"full_rewrite_probability must be between 0 and 1, got {p!r}")

@@ -200,6 +200,12 @@ evaluator through environment variables. (Note: custom top-level keys in
   check's messages, up to `code_check_retries` times (default 1), and is then
   discarded with "Code check failed". Without `check`, children go straight to
   evaluation.
+- `evaluation_retries` (default 0) does the same for a child whose evaluation
+  failed (`utils.metrics_utils.is_failed_evaluation`): the evaluation's artifacts
+  (for example a traceback in `stderr`), rendered as prompts render artifacts, go
+  back to the same model, and its corrected reply is checked and evaluated again.
+  Once the retries are spent, the failed child is kept or discarded as
+  `reject_failed_evaluations` says. A scored child is never retried.
 - `evaluator.use_llm_feedback` adds a separate LLM judging pass after evaluation
   when judge models are configured. Numeric judge results add `llm_*` metrics.
   If there is already a `combined_score` and the judge returns numeric scores,

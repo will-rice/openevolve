@@ -554,6 +554,19 @@ class TestWorkerEvolveBlockSets(_WorkerTestBase):
         self.assertIn(MAIN_SENTENCE, result.prompt["user"])
         self.assertEqual(self.evaluated_code(), SETS_PARENT.replace("main = 1", "main = 3"))
 
+    def test_evaluation_retry_keeps_the_drawn_set(self):
+        self.config.evolve_block_sets = [["MAIN"]]
+        self.config.evaluation_retries = 1
+        self.evaluator.evaluate_program.side_effect = [{"error": 0.0}, {"combined_score": 1.0}]
+        retry = _diff("main = 1", "main = 3") + _diff("end = 1", "end = 3")
+        result = self._run(retry, llm_error=[EDIT_ALL, retry])
+        self.assertIsNone(result.error)
+        self.assertEqual(result.child_program_dict["metadata"]["editable_blocks"], ["MAIN"])
+        self.assertEqual(
+            self.evaluator.evaluate_program.call_args.args[0],
+            SETS_PARENT.replace("main = 1", "main = 3"),
+        )
+
     def test_edits_only_outside_the_set_are_rejected(self):
         self.config.evolve_block_sets = [["MAIN"]]
         result = self._run(_diff("end = 1", "end = 2"))
@@ -724,3 +737,113 @@ class TestEvolveBlockSetsConfig(unittest.TestCase):
             with self.subTest(case=case):
                 with self.assertRaisesRegex(ValueError, "evolve_block_sets"):
                     Config.from_dict(config_dict)
+
+
+FAILED = {"error": 0.0}
+TRACEBACK = "TypeError: 'NoneType' object is not iterable"
+
+
+class TestWorkerEvaluationRetry(_WorkerTestBase):
+    """A child whose evaluation failed goes back to the same model with its error"""
+
+    def setUp(self):
+        super().setUp()
+        self.config.evaluation_retries = 1
+        # The retry renders artifacts the way the prompt sampler does
+        self.sampler._render_artifacts = PromptSampler(self.config.prompt)._render_artifacts
+        self.evaluator.evaluate_program.side_effect = [FAILED, {"combined_score": 1.0}]
+        self.evaluator.get_pending_artifacts.side_effect = [{"stderr": TRACEBACK}, None]
+
+    def test_retries_default_to_zero(self):
+        self.assertEqual(Config().evaluation_retries, 0)
+        with self.assertRaises(ValueError):
+            Config.from_dict({"evaluation_retries": -1})
+        with self.assertRaises(ValueError):
+            Config.from_dict({"evaluation_retries": True})
+
+    def test_zero_retries_evaluate_once(self):
+        self.config.evaluation_retries = 0
+        result = self._run(VALID_BLOCK)
+        self.assertIsNone(result.error)
+        self.assertEqual(self.llm.generate_with_context.await_count, 1)
+        self.assertEqual(self.evaluator.evaluate_program.await_count, 1)
+        self.assertEqual(result.child_program_dict["metrics"], FAILED)
+
+    def test_failed_evaluation_is_sent_back_and_the_fix_kept(self):
+        result = self._run(FIXED_BLOCK, llm_error=[VALID_BLOCK, FIXED_BLOCK])
+        self.assertIsNone(result.error)
+        calls = self.llm.generate_with_context.await_args_list
+        self.assertEqual(len(calls), 2)
+        messages = calls[1].kwargs["messages"]
+        self.assertEqual(
+            messages[:2],
+            [
+                {"role": "user", "content": "usr"},
+                {"role": "assistant", "content": VALID_BLOCK},
+            ],
+        )
+        self.assertEqual(
+            messages[2],
+            {
+                "role": "user",
+                "content": process_parallel_module.EVALUATION_RETRY_PROMPT.format(
+                    error=PromptSampler(self.config.prompt)._render_artifacts(
+                        {"stderr": TRACEBACK}
+                    ),
+                    redo=process_parallel_module.CODE_CHECK_RETRY_DIFF.format(
+                        changes_description=""
+                    ),
+                ),
+            },
+        )
+        self.assertIn(TRACEBACK, messages[2]["content"])
+        evaluations = self.evaluator.evaluate_program.await_args_list
+        self.assertEqual([call.args[0] for call in evaluations], ["x = 2\ny = 1", "x = 3\ny = 1"])
+        # Each evaluation has its own id, and the kept child is the second
+        first_id, second_id = (call.args[1] for call in evaluations)
+        self.assertNotEqual(first_id, second_id)
+        self.assertEqual(result.child_program_dict["id"], second_id)
+        self.assertEqual(result.child_program_dict["code"], "x = 3\ny = 1")
+        self.assertEqual(result.child_program_dict["metrics"], {"combined_score": 1.0})
+        # The failed first child's artifacts are not the kept child's
+        self.assertIsNone(result.artifacts)
+        self.assertEqual(result.llm_response, FIXED_BLOCK)
+        self.assertEqual(result.token_usage["calls"], 2)
+        self.assertEqual(result.token_usage["total_tokens"], 36)
+
+    def test_failed_evaluation_without_artifacts_says_only_that(self):
+        self.evaluator.get_pending_artifacts.side_effect = [None, None]
+        self._run(FIXED_BLOCK, llm_error=[VALID_BLOCK, FIXED_BLOCK])
+        retry = self.llm.generate_with_context.await_args.kwargs["messages"][2]["content"]
+        self.assertTrue(
+            retry.startswith("The program your reply produced failed its evaluation.\n\n")
+        )
+
+    def test_failing_every_retry_is_rejected_as_today(self):
+        self.config.reject_failed_evaluations = True
+        self.evaluator.evaluate_program.side_effect = [FAILED, FAILED]
+        self.evaluator.get_pending_artifacts.side_effect = [{"stderr": TRACEBACK}] * 2
+        result = self._run(FIXED_BLOCK, llm_error=[VALID_BLOCK, FIXED_BLOCK])
+        self.assertIsNone(result.child_program_dict)
+        self.assertEqual(result.error, "Evaluation failed")
+        self.assertEqual(self.evaluator.evaluate_program.await_count, 2)
+        self.assertEqual(self.llm.generate_with_context.await_count, 2)
+
+    def test_scored_child_is_not_retried(self):
+        self.evaluator.evaluate_program.side_effect = [{"combined_score": 0.1}]
+        self.evaluator.get_pending_artifacts.side_effect = [None]
+        result = self._run(VALID_BLOCK)
+        self.assertIsNone(result.error)
+        self.assertEqual(self.llm.generate_with_context.await_count, 1)
+
+    def test_code_check_and_evaluation_retries_are_counted_apart(self):
+        self.evaluator.check_program.side_effect = [LINT, "", ""]
+        third = "<<<<<<< SEARCH\nx = 1\n=======\nx = 4\n>>>>>>> REPLACE\n"
+        result = self._run(third, llm_error=[VALID_BLOCK, FIXED_BLOCK, third])
+        self.assertIsNone(result.error)
+        messages = self.llm.generate_with_context.await_args.kwargs["messages"]
+        self.assertEqual(len(messages), 5)
+        self.assertIn(LINT, messages[2]["content"])
+        self.assertIn(TRACEBACK, messages[4]["content"])
+        self.assertEqual(result.child_program_dict["code"], "x = 4\ny = 1")
+        self.assertEqual(result.token_usage["calls"], 3)

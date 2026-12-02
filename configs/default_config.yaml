@@ -23,6 +23,8 @@ reject_unchanged_metrics: false       # Discard a child whose metrics equal its 
 reject_failed_evaluations: false      # Discard a child whose evaluation failed
 code_check_retries: 1                 # When the evaluation file defines check(), re-ask the model this many
                                       # times with a failing child's check messages before discarding it
+evaluation_retries: 0                 # Re-ask the model this many times with a failed evaluation's artifacts
+                                      # (its error) and evaluate its corrected reply (0 = no retry)
 
 # Early stopping settings
 early_stopping_patience: null         # Stop after N iterations without improvement (null = disabled)
