@@ -47,7 +47,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from typing import Any, Dict, List, Optional, Type, TypeVar
+from typing import Any, Dict, List, Optional, Sequence, Type, TypeVar
 
 from pydantic import BaseModel
 
@@ -61,6 +61,11 @@ logger = logging.getLogger(__name__)
 VALID_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 
 _CLIENT_INFO = {"name": "openevolve", "title": "OpenEvolve", "version": "1.0.0"}
+
+# The content type of an earlier turn's text in a Responses API message item, per role
+# (MessageResponseItem and ContentItem in `codex app-server generate-json-schema`,
+# codex-cli 0.172.0: InputTextContentItem "input_text", OutputTextContentItem "output_text")
+_HISTORY_CONTENT_TYPES = {"user": "input_text", "assistant": "output_text"}
 
 
 class CodexAuthError(RuntimeError):
@@ -268,11 +273,37 @@ class CodexAppServerLLM(LLMInterface):
         output_schema: Optional[Dict[str, Any]],
         kwargs: Dict[str, Any],
     ) -> str:
-        """One turn with retries; the final agent message's text"""
-        user_content = "\n\n".join(
-            m.get("content", "") for m in messages if m.get("role") == "user"
-        )
-        prompt = f"{system_message}\n\n{user_content}" if system_message else user_content
+        """One turn with retries; the final agent message's text
+
+        The last message is the turn's input. Earlier messages, assistant replies included,
+        are injected into the thread's history first. The system message prefixes the
+        first message.
+
+        Raises:
+            ValueError: The last message is not the user's, or a message has another role
+        """
+        texts = [m["content"] for m in messages]
+        if system_message:
+            texts[0] = f"{system_message}\n\n{texts[0]}"
+        if messages[-1]["role"] != "user":
+            raise ValueError(
+                f"codex app-server turns end with a user message, not {messages[-1]['role']!r}"
+            )
+        history = []
+        for message, text in zip(messages[:-1], texts[:-1]):
+            if message["role"] not in _HISTORY_CONTENT_TYPES:
+                raise ValueError(
+                    f"codex app-server history takes user and assistant messages, not "
+                    f"{message['role']!r}"
+                )
+            history.append(
+                {
+                    "type": "message",
+                    "role": message["role"],
+                    "content": [{"type": _HISTORY_CONTENT_TYPES[message["role"]], "text": text}],
+                }
+            )
+        prompt = texts[-1]
 
         timeout = kwargs.get("timeout", self.timeout)
         retries = kwargs.get("retries", self.retries)
@@ -283,7 +314,8 @@ class CodexAppServerLLM(LLMInterface):
             try:
                 return await asyncio.wait_for(
                     loop.run_in_executor(
-                        None, lambda: self._run_app_server(prompt, timeout, output_schema)
+                        None,
+                        lambda: self._run_app_server(prompt, timeout, output_schema, history),
                     ),
                     timeout=timeout + 30,
                 )
@@ -319,7 +351,11 @@ class CodexAppServerLLM(LLMInterface):
         return [self.codex_bin, "app-server"]
 
     def _run_app_server(
-        self, prompt: str, timeout: int, output_schema: Optional[Dict[str, Any]] = None
+        self,
+        prompt: str,
+        timeout: int,
+        output_schema: Optional[Dict[str, Any]] = None,
+        history: Sequence[Dict[str, Any]] = (),
     ) -> str:
         deadline = time.monotonic() + timeout
         session = self._start_session()
@@ -343,6 +379,13 @@ class CodexAppServerLLM(LLMInterface):
             thread_id = (thread_result or {}).get("thread", {}).get("id")
             if not thread_id:
                 raise RuntimeError(f"codex app-server returned no thread id: {thread_result}")
+
+            if history:
+                # Raw Responses API items appended to the thread's model-visible history
+                # (ThreadInjectItemsParams in `codex app-server generate-json-schema`)
+                session.request(
+                    "thread/inject_items", {"threadId": thread_id, "items": list(history)}, deadline
+                )
 
             turn_params: Dict[str, Any] = {
                 "threadId": thread_id,

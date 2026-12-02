@@ -16,12 +16,12 @@ from unittest.mock import MagicMock, patch
 
 from pydantic import ValidationError
 
+from openevolve.config import Config
 from openevolve.llm.codex_app_server import (
     CodexAppServerLLM,
     CodexAuthError,
     init_codex_app_server_client,
 )
-from openevolve.config import Config
 from openevolve.llm.structured import EditReply, EditReplyWithChangesDescription
 
 # The final message of a real `codex app-server` turn (codex-cli 0.172.0, gpt-6-luna)
@@ -31,6 +31,33 @@ STRUCTURED_TEXT = (
     '"edits":[{"search":"x = 1","replace":"x = 2"}],'
     '"changes_description":"1. The seed sets x to 2, so the program prints 2."}'
 )
+
+# A real multi-turn `codex app-server` exchange (codex-cli 0.172.0, gpt-6-luna, effort low):
+# with the first two messages injected by thread/inject_items (answered {}), the turn on
+# the third replied with the code word that only the injected assistant message holds
+MULTI_TURN_SYSTEM = "Be brief."
+MULTI_TURN_MESSAGES = [
+    {"role": "user", "content": "Pick a code word."},
+    {"role": "assistant", "content": "The code word is PLUMTREE-4471."},
+    {
+        "role": "user",
+        "content": "What code word did you give in your previous reply? "
+        "Answer with the code word only.",
+    },
+]
+MULTI_TURN_INJECTED_ITEMS = [
+    {
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "input_text", "text": "Be brief.\n\nPick a code word."}],
+    },
+    {
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": "The code word is PLUMTREE-4471."}],
+    },
+]
+MULTI_TURN_TEXT = "PLUMTREE-4471"
 
 AUTHENTICATED_ACCOUNT = {
     "type": "chatgpt",
@@ -153,6 +180,8 @@ class FakeAppServer:
                 request_id,
                 {"thread": {"id": "thread-123", "model": params.get("model")}},
             )
+        elif method == "thread/inject_items":
+            self._reply(request_id, {})
         elif self.scenario == "crash_after_thread" and method == "turn/start":
             return False  # hang up: the client must see EOF
         elif method == "turn/start":
@@ -171,7 +200,10 @@ class FakeAppServer:
                     "item": {
                         "id": "item-0",
                         "type": "agentMessage",
-                        "text": STRUCTURED_TEXT if self.scenario == "structured" else "hello world",
+                        "text": {
+                            "structured": STRUCTURED_TEXT,
+                            "multi_turn": MULTI_TURN_TEXT,
+                        }.get(self.scenario, "hello world"),
                     },
                 },
             )
@@ -216,10 +248,16 @@ def _make_cfg(**overrides):
 
 
 def run_generate(
-    scenario="ok", prompt="test prompt", cfg_overrides=None, kwargs=None, output_type=None
+    scenario="ok",
+    prompt="test prompt",
+    cfg_overrides=None,
+    kwargs=None,
+    output_type=None,
+    messages=None,
 ):
-    """Drive one generate() call, or with `output_type` one
-    generate_structured_with_context() call, against a FakeAppServer via patched Popen."""
+    """Drive one generate() call, with `output_type` one generate_structured_with_context()
+    call, or with `messages` one generate_with_context(MULTI_TURN_SYSTEM, messages) call,
+    against a FakeAppServer via patched Popen."""
     fake = FakeAppServer(scenario)
     captured = {}
 
@@ -232,7 +270,11 @@ def run_generate(
 
     def _execute():
         try:
-            if output_type is None:
+            if messages is not None:
+                outcome["result"] = asyncio.run(
+                    llm.generate_with_context(MULTI_TURN_SYSTEM, messages, **(kwargs or {}))
+                )
+            elif output_type is None:
                 outcome["result"] = asyncio.run(llm.generate(prompt, **(kwargs or {})))
             else:
                 outcome["result"] = asyncio.run(
@@ -396,6 +438,48 @@ class TestGenerationProtocol(unittest.TestCase):
         ):
             result = asyncio.run(llm.generate("prompt"))
         self.assertEqual(result, "hello world")
+
+
+class TestMultiTurn(unittest.TestCase):
+    """Earlier messages reach the model through thread/inject_items"""
+
+    def test_earlier_messages_are_injected_before_the_turn(self):
+        outcome, fake, _ = run_generate(scenario="multi_turn", messages=MULTI_TURN_MESSAGES)
+        self.assertIsNone(outcome["error"])
+        self.assertEqual(outcome["result"], MULTI_TURN_TEXT)
+        methods = [m for m, _ in fake.requests]
+        self.assertEqual(
+            methods,
+            [
+                "initialize",
+                "initialized",
+                "account/read",
+                "thread/start",
+                "thread/inject_items",
+                "turn/start",
+            ],
+        )
+        inject = next(p for m, p in fake.requests if m == "thread/inject_items")
+        self.assertEqual(inject, {"threadId": "thread-123", "items": MULTI_TURN_INJECTED_ITEMS})
+        turn = next(p for m, p in fake.requests if m == "turn/start")
+        self.assertEqual(
+            turn["input"], [{"type": "text", "text": MULTI_TURN_MESSAGES[-1]["content"]}]
+        )
+
+    def _assert_rejected_before_any_request(self, messages):
+        llm = CodexAppServerLLM(_make_cfg())
+        with patch("openevolve.llm.codex_app_server.subprocess.Popen") as popen:
+            with self.assertRaises(ValueError):
+                asyncio.run(llm.generate_with_context(MULTI_TURN_SYSTEM, messages))
+        popen.assert_not_called()
+
+    def test_conversation_must_end_with_a_user_message(self):
+        self._assert_rejected_before_any_request(MULTI_TURN_MESSAGES[:2])
+
+    def test_history_takes_only_user_and_assistant_messages(self):
+        self._assert_rejected_before_any_request(
+            [{"role": "system", "content": "x"}, MULTI_TURN_MESSAGES[-1]]
+        )
 
 
 class TestCodexAppServerConfig(unittest.TestCase):
