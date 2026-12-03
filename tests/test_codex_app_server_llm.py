@@ -387,9 +387,7 @@ class TestGenerationProtocol(unittest.TestCase):
         self.assertEqual(turn["sandboxPolicy"], {"type": "readOnly", "networkAccess": False})
 
     def test_workspace_write_writes_under_the_cwd_alone(self):
-        _, fake, _ = run_generate(
-            cfg_overrides={"sandbox": "workspace-write", "cwd": "/srv/work"}
-        )
+        _, fake, _ = run_generate(cfg_overrides={"sandbox": "workspace-write", "cwd": "/srv/work"})
         params = next(p for m, p in fake.requests if m == "thread/start")
         self.assertEqual(params["sandbox"], "workspace-write")
         self.assertEqual(params["cwd"], "/srv/work")
