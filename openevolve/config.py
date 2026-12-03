@@ -159,6 +159,12 @@ class LLMConfig(LLMModelConfig):
     # Structured replies (see LLMModelConfig.structured_output); a model may override it
     structured_output: bool = False
 
+    # A full-rewrite iteration's own reasoning effort and request timeout, sent with its
+    # requests over the model's (None: the model's): a whole new program is the hardest
+    # request, and a model that tests its program before replying needs longer
+    rewrite_reasoning_effort: Optional[str] = None
+    rewrite_timeout: Optional[int] = None
+
     def __post_init__(self):
         """Post-initialization to set up model configurations"""
         super().__post_init__()  # Resolve ${VAR} in api_key at LLMConfig level

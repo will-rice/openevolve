@@ -417,6 +417,18 @@ class TestGenerationProtocol(unittest.TestCase):
         self.assertEqual(params["input"], [{"type": "text", "text": "Be brief.\n\nwrite code"}])
         self.assertEqual(params["effort"], "high")
 
+    def test_a_requests_effort_overrides_the_models(self):
+        _, fake, _ = run_generate(
+            cfg_overrides={"reasoning_effort": "medium"}, kwargs={"reasoning_effort": "xhigh"}
+        )
+        params = next(p for m, p in fake.requests if m == "turn/start")
+        self.assertEqual(params["effort"], "xhigh")
+
+    def test_an_unknown_requested_effort_is_refused(self):
+        llm = CodexAppServerLLM(_make_cfg())
+        with self.assertRaisesRegex(ValueError, "Invalid reasoning_effort: extreme"):
+            asyncio.run(llm.generate("p", reasoning_effort="extreme"))
+
     def test_no_effort_param_when_unset(self):
         _, fake, _ = run_generate()
         params = next(p for m, p in fake.requests if m == "turn/start")

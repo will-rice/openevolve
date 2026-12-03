@@ -328,6 +328,13 @@ class CodexAppServerLLM(LLMInterface):
         prompt = texts[-1]
 
         timeout = kwargs.get("timeout", self.timeout)
+        # A request's own effort, as llm/openai.py takes one, over the model's
+        effort = kwargs.get("reasoning_effort", self.reasoning_effort)
+        if effort is not None and effort not in VALID_REASONING_EFFORTS:
+            raise ValueError(
+                f"Invalid reasoning_effort: {effort}. "
+                f"Expected one of {', '.join(VALID_REASONING_EFFORTS)}"
+            )
         retries = kwargs.get("retries", self.retries)
         retry_delay = kwargs.get("retry_delay", self.retry_delay)
 
@@ -337,7 +344,9 @@ class CodexAppServerLLM(LLMInterface):
                 return await asyncio.wait_for(
                     loop.run_in_executor(
                         None,
-                        lambda: self._run_app_server(prompt, timeout, output_schema, history),
+                        lambda: self._run_app_server(
+                            prompt, timeout, output_schema, history, effort
+                        ),
                     ),
                     timeout=timeout + 30,
                 )
@@ -378,6 +387,7 @@ class CodexAppServerLLM(LLMInterface):
         timeout: int,
         output_schema: Optional[Dict[str, Any]] = None,
         history: Sequence[Dict[str, Any]] = (),
+        effort: Optional[str] = None,
     ) -> str:
         deadline = time.monotonic() + timeout
         session = self._start_session()
@@ -414,8 +424,8 @@ class CodexAppServerLLM(LLMInterface):
                 "input": [{"type": "text", "text": prompt}],
                 "sandboxPolicy": SANDBOX_POLICIES[self.sandbox],
             }
-            if self.reasoning_effort is not None:
-                turn_params["effort"] = self.reasoning_effort
+            if effort is not None:
+                turn_params["effort"] = effort
             if output_schema is not None:
                 turn_params["outputSchema"] = output_schema
             session.request("turn/start", turn_params, deadline)

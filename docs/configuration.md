@@ -131,6 +131,18 @@ one); the reply is stored as its JSON in prompt logs and the evolution trace.
 It requires the OpenAI or codex_app_server provider, no `manual_mode`, and an endpoint that
 supports JSON-schema response formats.
 
+### Full-rewrite requests
+
+```yaml
+llm:
+  rewrite_reasoning_effort: xhigh   # A full rewrite's effort, over the model's
+  rewrite_timeout: 10800            # A full rewrite's request timeout in seconds
+```
+
+A full-rewrite iteration sends these with each of its requests, retries included; a diff
+iteration uses the model's own. The OpenAI and codex_app_server providers take a request's
+`reasoning_effort`.
+
 `prompt.programs_as_changes_description` with full rewrites needs `structured_output: true`
 on every model in `llm.models`: a plain-text rewrite cannot reliably update the code and the
 description together, so without it the combination is refused.

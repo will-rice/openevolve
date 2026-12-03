@@ -907,3 +907,31 @@ class TestWorkerEvaluationRetry(_WorkerTestBase):
         self.assertIn(TRACEBACK, messages[4]["content"])
         self.assertEqual(result.child_program_dict["code"], "x = 4\ny = 1")
         self.assertEqual(result.token_usage["calls"], 3)
+
+
+class TestWorkerRewriteRequest(_WorkerTestBase):
+    """A full rewrite's requests carry llm.rewrite_reasoning_effort and rewrite_timeout"""
+
+    REWRITE = "```python\nx = 5\ny = 1\n```"
+
+    def setUp(self):
+        super().setUp()
+        self.config.llm.rewrite_reasoning_effort = "xhigh"
+        self.config.llm.rewrite_timeout = 7200
+
+    def test_a_rewrite_asks_with_its_own_effort_and_timeout(self):
+        self.config.diff_based_evolution = False
+        self._run(self.REWRITE)
+        kwargs = self.llm.generate_with_context.await_args.kwargs
+        self.assertEqual(kwargs["reasoning_effort"], "xhigh")
+        self.assertEqual(kwargs["timeout"], 7200)
+
+    def test_a_diff_asks_with_the_models(self):
+        self._run(VALID_BLOCK)
+        kwargs = self.llm.generate_with_context.await_args.kwargs
+        self.assertNotIn("reasoning_effort", kwargs)
+        self.assertNotIn("timeout", kwargs)
+
+    def test_unset_they_are_the_models(self):
+        self.assertIsNone(Config().llm.rewrite_reasoning_effort)
+        self.assertIsNone(Config().llm.rewrite_timeout)

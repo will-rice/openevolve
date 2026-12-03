@@ -73,6 +73,12 @@ llm:
   # with full rewrites when every model has it.
   structured_output: false
 
+  # A full-rewrite iteration's own reasoning effort and request timeout, sent with each of
+  # its requests over the model's (null: the model's). The OpenAI and codex_app_server
+  # providers take a request's reasoning_effort.
+  rewrite_reasoning_effort: null
+  rewrite_timeout: null
+
 # Prompt configuration
 prompt:
   template_dir: null                  # Custom directory for prompt templates

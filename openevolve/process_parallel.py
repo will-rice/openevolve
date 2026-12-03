@@ -451,6 +451,13 @@ def _run_iteration(
                 else ""
             )
         )
+        # A full rewrite's own reasoning effort and timeout (llm.rewrite_*), over the model's
+        request_kwargs = {}
+        if not diff_based:
+            if _worker_config.llm.rewrite_reasoning_effort is not None:
+                request_kwargs["reasoning_effort"] = _worker_config.llm.rewrite_reasoning_effort
+            if _worker_config.llm.rewrite_timeout is not None:
+                request_kwargs["timeout"] = _worker_config.llm.rewrite_timeout
         messages = [{"role": "user", "content": prompt["user"]}]
         checks_failed = 0
         evaluations_failed = 0
@@ -479,6 +486,7 @@ def _run_iteration(
                             messages=messages,
                             output_type=output_type,
                             model_index=model_index,
+                            **request_kwargs,
                         )
                     )
                     llm_response = reply.model_dump_json()
@@ -488,6 +496,7 @@ def _run_iteration(
                             system_message=prompt["system"],
                             messages=messages,
                             model_index=model_index,
+                            **request_kwargs,
                         )
                     )
                 usage = getattr(_worker_llm_ensemble, "last_usage", None)
