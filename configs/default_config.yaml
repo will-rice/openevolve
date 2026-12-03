@@ -21,10 +21,12 @@ evolve_block_sets: []                 # Lists of block names; each diff iteratio
                                       # (none fits: unscoped; needs enforce_evolve_blocks)
 reject_unchanged_metrics: false       # Discard a child whose metrics equal its parent's exactly
 reject_failed_evaluations: false      # Discard a child whose evaluation failed
-code_check_retries: 1                 # When the evaluation file defines check(), re-ask the model this many
-                                      # times with a failing child's check messages before discarding it
+code_check_retries: 1                 # Re-ask the model this many times with a failing child's check()
+                                      # messages, or a reply's unusable changes description or edits
+                                      # (all outside the editable EVOLVE-BLOCKs), before discarding it
 evaluation_retries: 0                 # Re-ask the model this many times with a failed evaluation's artifacts
-                                      # (its error) and evaluate its corrected reply (0 = no retry)
+                                      # (its error), or a child evaluated exactly as its parent under
+                                      # reject_unchanged_metrics, and evaluate its reply (0 = no retry)
 
 # Early stopping settings
 early_stopping_patience: null         # Stop after N iterations without improvement (null = disabled)

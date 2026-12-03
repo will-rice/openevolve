@@ -52,11 +52,40 @@ CODE_CHECK_RETRY_CHANGES_DESCRIPTION = " and the whole updated changes descripti
 # PromptSampler renders them, and the same redo wording as CODE_CHECK_RETRY_PROMPT
 EVALUATION_RETRY_PROMPT = (
     "The program your reply produced failed its build or evaluation:\n\n{error}\n\n"
-    "Reply again, in the same format, to the first message, fixing the error. {redo}"
+    "Reply again, in the same format, to the first message, fixing the error. {keep} {redo}"
 )
 EVALUATION_RETRY_PROMPT_WITHOUT_ARTIFACTS = (
     "The program your reply produced failed its evaluation.\n\n"
-    "Reply again, in the same format, to the first message, fixing the error. {redo}"
+    "Reply again, in the same format, to the first message, fixing the error. {keep} {redo}"
+)
+# What a failed evaluation's retry asks of the change: undoing it gives the parent's metrics,
+# which reject_unchanged_metrics discards
+EVALUATION_RETRY_KEEP = (
+    "Repair your change rather than undo it: a program that evaluates exactly as its parent, "
+    "the parent's code put back included, is discarded."
+)
+# Sent, in the same conversation, after a reply that cannot become a child as it is: a
+# changes description left empty or as the parent's, or edits all outside the editable
+# EVOLVE-BLOCK regions. It counts toward code_check_retries.
+REPLY_RETRY_PROMPT = (
+    "Your reply cannot be used: {problem}\n\n"
+    "Reply again, in the same format, to the first message. {redo}"
+)
+CHANGES_DESCRIPTION_UNCHANGED = (
+    "its changes description is {state}. It must describe the program after your change: the "
+    "previous one revised to include what your edits change."
+)
+EDITS_OUTSIDE_BLOCKS = (
+    "every edit changed code outside the EVOLVE-BLOCK regions this request may change "
+    "({blocks}), so none of them applies. Make your change inside those regions."
+)
+# Sent, in the same conversation, after a reply whose program evaluated exactly as its
+# parent (reject_unchanged_metrics). It counts toward evaluation_retries.
+UNCHANGED_METRICS_RETRY_PROMPT = (
+    "The program your reply produced evaluates exactly as its parent, so it would be "
+    "discarded: it changed how the code reads, not what it builds. Reply again, in the same "
+    "format, to the first message, with a change to what the program builds; putting the "
+    "parent's code back is discarded too. {redo}"
 )
 
 _worker_event_loop = None
@@ -570,14 +599,18 @@ def _run_iteration(
                 child_code = new_code
                 changes_summary = "Full rewrite"
 
+            # A reply problem the model can fix: asked again, as a failed code check is
+            reply_problem = None
+            reply_error = None
             # Must update the previous changes description
             if _worker_config.prompt.programs_as_changes_description and (
                 not child_changes_desc.strip()
                 or child_changes_desc.strip() == parent_changes_desc.strip()
             ):
-                return _reject(
-                    error="changes_description was not updated or empty, program is discarded"
+                reply_problem = CHANGES_DESCRIPTION_UNCHANGED.format(
+                    state="empty" if not child_changes_desc.strip() else "the parent's, unchanged"
                 )
+                reply_error = "changes_description was not updated or empty, program is discarded"
 
             # A full rewrite is a free redesign and may drop the markers, but must not leave
             # them malformed, so every stored program can be a diff iteration's parent
@@ -590,7 +623,7 @@ def _run_iteration(
                     return _reject(error=f"The rewrite's EVOLVE-BLOCK markers are malformed: {exc}")
 
             # Revert diff edits made outside the editable EVOLVE-BLOCK regions if configured
-            if _worker_config.enforce_evolve_blocks and diff_based:
+            if reply_problem is None and _worker_config.enforce_evolve_blocks and diff_based:
                 from openevolve.utils.code_utils import enforce_evolve_blocks
 
                 try:
@@ -603,28 +636,34 @@ def _run_iteration(
                     )
                     child_code = enforced_code
                     if child_code == parent.code:
-                        return _reject(
-                            error="All edits were outside the EVOLVE-BLOCK regions"
-                            + (f" named {editable_blocks}" if editable_blocks else "")
+                        reply_problem = EDITS_OUTSIDE_BLOCKS.format(
+                            blocks=", ".join(editable_blocks) if editable_blocks else "all"
+                        )
+                        reply_error = "All edits were outside the EVOLVE-BLOCK regions" + (
+                            f" named {editable_blocks}" if editable_blocks else ""
                         )
 
             # Check code length
-            if len(child_code) > _worker_config.max_code_length:
+            if reply_problem is None and len(child_code) > _worker_config.max_code_length:
                 return _reject(
                     error=f"Generated code exceeds maximum length ({len(child_code)} > {_worker_config.max_code_length})"
                 )
 
-            check_messages = _worker_evaluator.check_program(child_code)
-            if check_messages:
+            check_messages = (
+                None if reply_problem is not None else _worker_evaluator.check_program(child_code)
+            )
+            if reply_problem is not None or check_messages:
                 if checks_failed == _worker_config.code_check_retries:
-                    return _reject(error=f"Code check failed: {check_messages}")
+                    return _reject(error=reply_error or f"Code check failed: {check_messages}")
                 checks_failed += 1
                 logger.info(
-                    f"Iteration {iteration}: code check failed, asking the model again "
-                    f"({checks_failed}/{_worker_config.code_check_retries})"
+                    f"Iteration {iteration}: {reply_error or 'code check failed'}, asking the "
+                    f"model again ({checks_failed}/{_worker_config.code_check_retries})"
                 )
-                retry_message = CODE_CHECK_RETRY_PROMPT.format(
-                    check_messages=check_messages, redo=redo
+                retry_message = (
+                    REPLY_RETRY_PROMPT.format(problem=reply_problem, redo=redo)
+                    if reply_problem is not None
+                    else CODE_CHECK_RETRY_PROMPT.format(check_messages=check_messages, redo=redo)
                 )
             else:
                 # Evaluate the child program; a fresh id per evaluation, since the
@@ -640,23 +679,36 @@ def _run_iteration(
 
                 # Get artifacts (popped, so a superseded child's never reach the kept one)
                 artifacts = _worker_evaluator.get_pending_artifacts(child_id)
+                failed = is_failed_evaluation(child_metrics)
+                unchanged = (
+                    not failed
+                    and _worker_config.reject_unchanged_metrics
+                    and child_metrics == parent.metrics
+                )
                 if (
-                    not is_failed_evaluation(child_metrics)
+                    not (failed or unchanged)
                     or evaluations_failed == _worker_config.evaluation_retries
                 ):
                     break
                 evaluations_failed += 1
                 logger.info(
-                    f"Iteration {iteration}: evaluation failed, asking the model again "
+                    f"Iteration {iteration}: "
+                    f"{'evaluation failed' if failed else 'evaluation is identical to the parent'}"
+                    f", asking the model again "
                     f"({evaluations_failed}/{_worker_config.evaluation_retries})"
                 )
-                retry_message = (
-                    EVALUATION_RETRY_PROMPT.format(
-                        error=_worker_prompt_sampler._render_artifacts(artifacts), redo=redo
+                if unchanged:
+                    retry_message = UNCHANGED_METRICS_RETRY_PROMPT.format(redo=redo)
+                elif artifacts:
+                    retry_message = EVALUATION_RETRY_PROMPT.format(
+                        error=_worker_prompt_sampler._render_artifacts(artifacts),
+                        keep=EVALUATION_RETRY_KEEP,
+                        redo=redo,
                     )
-                    if artifacts
-                    else EVALUATION_RETRY_PROMPT_WITHOUT_ARTIFACTS.format(redo=redo)
-                )
+                else:
+                    retry_message = EVALUATION_RETRY_PROMPT_WITHOUT_ARTIFACTS.format(
+                        keep=EVALUATION_RETRY_KEEP, redo=redo
+                    )
             # Appended, so the earlier turns stay a stable prefix for the provider's cache
             messages = messages + [
                 {"role": "assistant", "content": llm_response},

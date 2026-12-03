@@ -289,15 +289,57 @@ class TestStructuredOutputWorker(_StructuredWorkerTestBase):
         kwargs = self.llm.generate_structured_with_context.call_args.kwargs
         self.assertIs(kwargs["output_type"], EditReplyWithChangesDescription)
 
-    def test_unchanged_changes_description_is_rejected(self):
+    def test_unchanged_changes_description_is_sent_back_then_rejected(self):
         self._use_changes_description()
-        result = self._run(self._reply(("x = 1", "x = 2"), changes_description="1. Old  "))
-        self.assert_rejected(result, "changes_description was not updated or empty")
+        reply = self._reply(("x = 1", "x = 2"), changes_description="1. Old  ")
+        result = self._run(reply)
+        self.assertIsNone(result.child_program_dict)
+        self.assertIn("changes_description was not updated or empty", result.error)
+        calls = self.llm.generate_structured_with_context.await_args_list
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(
+            calls[1].kwargs["messages"][2],
+            {
+                "role": "user",
+                "content": process_parallel_module.REPLY_RETRY_PROMPT.format(
+                    problem=process_parallel_module.CHANGES_DESCRIPTION_UNCHANGED.format(
+                        state="the parent's, unchanged"
+                    ),
+                    redo=process_parallel_module.CODE_CHECK_RETRY_DIFF.format(
+                        changes_description=(
+                            process_parallel_module.CODE_CHECK_RETRY_CHANGES_DESCRIPTION
+                        )
+                    ),
+                ),
+            },
+        )
+        self.evaluator.evaluate_program.assert_not_called()
 
-    def test_empty_changes_description_is_rejected(self):
+    def test_empty_changes_description_is_sent_back_then_rejected(self):
         self._use_changes_description()
-        result = self._run(self._reply(("x = 1", "x = 2"), changes_description=" \n"))
-        self.assert_rejected(result, "changes_description was not updated or empty")
+        reply = self._reply(("x = 1", "x = 2"), changes_description=" \n")
+        result = self._run(reply)
+        self.assertIsNone(result.child_program_dict)
+        self.assertIn("changes_description was not updated or empty", result.error)
+        calls = self.llm.generate_structured_with_context.await_args_list
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(
+            calls[1].kwargs["messages"][2],
+            {
+                "role": "user",
+                "content": process_parallel_module.REPLY_RETRY_PROMPT.format(
+                    problem=process_parallel_module.CHANGES_DESCRIPTION_UNCHANGED.format(
+                        state="empty"
+                    ),
+                    redo=process_parallel_module.CODE_CHECK_RETRY_DIFF.format(
+                        changes_description=(
+                            process_parallel_module.CODE_CHECK_RETRY_CHANGES_DESCRIPTION
+                        )
+                    ),
+                ),
+            },
+        )
+        self.evaluator.evaluate_program.assert_not_called()
 
     def test_failed_check_resends_the_structured_reply(self):
         self._use_changes_description()
@@ -355,15 +397,57 @@ class TestStructuredRewriteWorker(_StructuredWorkerTestBase):
         kwargs = self.llm.generate_structured_with_context.call_args.kwargs
         self.assertIs(kwargs["output_type"], RewriteReplyWithChangesDescription)
 
-    def test_unchanged_changes_description_is_rejected(self):
+    def test_unchanged_changes_description_is_sent_back_then_rejected(self):
         self._use_changes_description()
-        result = self._run(self._rewrite("x = 5\ny = 1", changes_description="1. Old  "))
-        self.assert_rejected(result, "changes_description was not updated or empty")
+        reply = self._rewrite("x = 5\ny = 1", changes_description="1. Old  ")
+        result = self._run(reply)
+        self.assertIsNone(result.child_program_dict)
+        self.assertIn("changes_description was not updated or empty", result.error)
+        calls = self.llm.generate_structured_with_context.await_args_list
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(
+            calls[1].kwargs["messages"][2],
+            {
+                "role": "user",
+                "content": process_parallel_module.REPLY_RETRY_PROMPT.format(
+                    problem=process_parallel_module.CHANGES_DESCRIPTION_UNCHANGED.format(
+                        state="the parent's, unchanged"
+                    ),
+                    redo=process_parallel_module.CODE_CHECK_RETRY_REWRITE.format(
+                        changes_description=(
+                            process_parallel_module.CODE_CHECK_RETRY_CHANGES_DESCRIPTION
+                        )
+                    ),
+                ),
+            },
+        )
+        self.evaluator.evaluate_program.assert_not_called()
 
-    def test_empty_changes_description_is_rejected(self):
+    def test_empty_changes_description_is_sent_back_then_rejected(self):
         self._use_changes_description()
-        result = self._run(self._rewrite("x = 5\ny = 1", changes_description=" \n"))
-        self.assert_rejected(result, "changes_description was not updated or empty")
+        reply = self._rewrite("x = 5\ny = 1", changes_description=" \n")
+        result = self._run(reply)
+        self.assertIsNone(result.child_program_dict)
+        self.assertIn("changes_description was not updated or empty", result.error)
+        calls = self.llm.generate_structured_with_context.await_args_list
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(
+            calls[1].kwargs["messages"][2],
+            {
+                "role": "user",
+                "content": process_parallel_module.REPLY_RETRY_PROMPT.format(
+                    problem=process_parallel_module.CHANGES_DESCRIPTION_UNCHANGED.format(
+                        state="empty"
+                    ),
+                    redo=process_parallel_module.CODE_CHECK_RETRY_REWRITE.format(
+                        changes_description=(
+                            process_parallel_module.CODE_CHECK_RETRY_CHANGES_DESCRIPTION
+                        )
+                    ),
+                ),
+            },
+        )
+        self.evaluator.evaluate_program.assert_not_called()
 
     def test_failed_check_asks_for_the_whole_program_again(self):
         self._use_changes_description()

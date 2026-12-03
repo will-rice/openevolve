@@ -199,13 +199,20 @@ evaluator through environment variables. (Note: custom top-level keys in
   that fails is sent back to the same model in the same conversation, with the
   check's messages, up to `code_check_retries` times (default 1), and is then
   discarded with "Code check failed". Without `check`, children go straight to
-  evaluation.
+  evaluation. A reply that cannot be used as it is goes back the same way, within
+  the same `code_check_retries`: a changes description left empty or as the
+  parent's (`programs_as_changes_description`), or a diff whose edits all fall
+  outside the editable EVOLVE-BLOCKs (`enforce_evolve_blocks`).
 - `evaluation_retries` (default 0) does the same for a child whose evaluation
   failed (`utils.metrics_utils.is_failed_evaluation`): the evaluation's artifacts
   (for example a traceback in `stderr`), rendered as prompts render artifacts, go
   back to the same model, and its corrected reply is checked and evaluated again.
-  Once the retries are spent, the failed child is kept or discarded as
-  `reject_failed_evaluations` says. A scored child is never retried.
+  The retry asks the model to repair its change rather than undo it. Under
+  `reject_unchanged_metrics`, a child evaluated exactly as its parent is sent back
+  too, asked for a change to what the program builds. Once the retries are spent,
+  the child is kept or discarded as `reject_failed_evaluations` and
+  `reject_unchanged_metrics` say. A scored child that differs from its parent is
+  never retried.
 - `evaluator.use_llm_feedback` adds a separate LLM judging pass after evaluation
   when judge models are configured. Numeric judge results add `llm_*` metrics.
   If there is already a `combined_score` and the judge returns numeric scores,

@@ -287,9 +287,35 @@ class TestWorkerEnforceEvolveBlocks(_WorkerTestBase):
         self.assertEqual(result.child_program_dict["code"], expected)
         self.assertIn("reverted edits outside the EVOLVE-BLOCK regions", "\n".join(logs.output))
 
-    def test_only_outside_edits_are_rejected(self):
-        result = self._run(_diff("    return 0", "    return 999"))
-        self.assert_rejected(result, "All edits were outside the EVOLVE-BLOCK regions")
+    def test_only_outside_edits_are_sent_back_then_rejected(self):
+        outside = _diff("    return 0", "    return 999")
+        result = self._run(outside)
+        self.assertIsNone(result.child_program_dict)
+        self.assertIn("All edits were outside the EVOLVE-BLOCK regions", result.error)
+        calls = self.llm.generate_with_context.await_args_list
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(
+            calls[1].kwargs["messages"][1:],
+            [
+                {"role": "assistant", "content": outside},
+                {
+                    "role": "user",
+                    "content": process_parallel_module.REPLY_RETRY_PROMPT.format(
+                        problem=process_parallel_module.EDITS_OUTSIDE_BLOCKS.format(blocks="all"),
+                        redo=process_parallel_module.CODE_CHECK_RETRY_DIFF.format(
+                            changes_description=""
+                        ),
+                    ),
+                },
+            ],
+        )
+        self.evaluator.evaluate_program.assert_not_called()
+
+    def test_an_inside_edit_after_outside_ones_is_kept(self):
+        inside = _diff("    return 1", "    return 2")
+        result = self._run(inside, llm_error=[_diff("    return 0", "    return 999"), inside])
+        self.assertIsNone(result.error)
+        self.assertEqual(self.evaluated_code(), BLOCK_PARENT.replace("return 1", "return 2"))
 
     def test_removed_marker_is_rejected(self):
         result = self._run(_diff("# EVOLVE-BLOCK-END", "# the end"))
@@ -355,6 +381,37 @@ class TestWorkerUnchangedMetrics(_WorkerTestBase):
         result = self._run(VALID_BLOCK)
         self.assertIsNone(result.error)
         self.assertEqual(result.child_program_dict["metrics"], {"combined_score": 1.0})
+
+    def test_equal_metrics_are_sent_back_and_a_change_kept(self):
+        self.config.reject_unchanged_metrics = True
+        self.config.evaluation_retries = 1
+        self.evaluator.evaluate_program.side_effect = [
+            {"combined_score": 0.5},
+            {"combined_score": 1.0},
+        ]
+        result = self._run(FIXED_BLOCK, llm_error=[VALID_BLOCK, FIXED_BLOCK])
+        self.assertIsNone(result.error)
+        self.assertEqual(result.child_program_dict["metrics"], {"combined_score": 1.0})
+        messages = self.llm.generate_with_context.await_args.kwargs["messages"]
+        self.assertEqual(
+            messages[2],
+            {
+                "role": "user",
+                "content": process_parallel_module.UNCHANGED_METRICS_RETRY_PROMPT.format(
+                    redo=process_parallel_module.CODE_CHECK_RETRY_DIFF.format(
+                        changes_description=""
+                    )
+                ),
+            },
+        )
+
+    def test_equal_metrics_after_the_retry_are_rejected(self):
+        self.config.reject_unchanged_metrics = True
+        self.config.evaluation_retries = 1
+        self.evaluator.evaluate_program.return_value = {"combined_score": 0.5}
+        result = self._run(VALID_BLOCK)
+        self.assertIn("Evaluation is identical to the parent's", result.error)
+        self.assertEqual(self.llm.generate_with_context.await_count, 2)
 
 
 class TestWorkerFailedEvaluations(_WorkerTestBase):
@@ -792,6 +849,7 @@ class TestWorkerEvaluationRetry(_WorkerTestBase):
                     error=PromptSampler(self.config.prompt)._render_artifacts(
                         {"stderr": TRACEBACK}
                     ),
+                    keep=process_parallel_module.EVALUATION_RETRY_KEEP,
                     redo=process_parallel_module.CODE_CHECK_RETRY_DIFF.format(
                         changes_description=""
                     ),

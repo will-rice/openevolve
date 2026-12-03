@@ -524,13 +524,15 @@ class Config:
     # Discard a child whose evaluation failed (utils.metrics_utils.is_failed_evaluation)
     # instead of adding it to the population, where it can be drawn as a parent
     reject_failed_evaluations: bool = False
-    # When the evaluation file defines check(program_path, **evaluator_args), the times a
-    # child that fails it is sent back to the same model with the check's messages before
-    # the child is discarded
+    # The times a reply is sent back to the same model before its child is discarded, when
+    # the child fails the evaluation file's check(program_path, **evaluator_args) (with the
+    # check's messages) or the reply cannot be used as it is: its changes description left
+    # empty or as the parent's, or a diff's edits all outside the editable EVOLVE-BLOCKs
     code_check_retries: int = 1
     # The times a child whose evaluation failed (utils.metrics_utils.is_failed_evaluation)
-    # is sent back to the same model with the evaluation's artifacts and re-evaluated; once
-    # they are spent, the failed child is kept or rejected as reject_failed_evaluations says
+    # is sent back to the same model with the evaluation's artifacts and re-evaluated, or,
+    # under reject_unchanged_metrics, one evaluated exactly as its parent; once they are
+    # spent, the child is kept or rejected as those settings say
     evaluation_retries: int = 0
     diff_pattern: str = r"<<<<<<< SEARCH\n(.*?)=======\n(.*?)>>>>>>> REPLACE"
 
