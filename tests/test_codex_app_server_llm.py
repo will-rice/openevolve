@@ -241,6 +241,7 @@ def _make_cfg(**overrides):
         "retry_delay": 0,
         "reasoning_effort": None,
         "cwd": None,
+        "sandbox": None,
         "codex_bin": None,
         "init_client": None,
         "provider": None,
@@ -385,6 +386,29 @@ class TestGenerationProtocol(unittest.TestCase):
         turn = next(p for m, p in fake.requests if m == "turn/start")
         self.assertEqual(turn["sandboxPolicy"], {"type": "readOnly", "networkAccess": False})
 
+    def test_workspace_write_writes_under_the_cwd_alone(self):
+        _, fake, _ = run_generate(
+            cfg_overrides={"sandbox": "workspace-write", "cwd": "/srv/work"}
+        )
+        params = next(p for m, p in fake.requests if m == "thread/start")
+        self.assertEqual(params["sandbox"], "workspace-write")
+        self.assertEqual(params["cwd"], "/srv/work")
+        turn = next(p for m, p in fake.requests if m == "turn/start")
+        self.assertEqual(
+            turn["sandboxPolicy"],
+            {
+                "type": "workspaceWrite",
+                "writableRoots": [],
+                "networkAccess": False,
+                "excludeTmpdirEnvVar": True,
+                "excludeSlashTmp": True,
+            },
+        )
+
+    def test_an_unknown_sandbox_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "Invalid sandbox: danger-full-access"):
+            CodexAppServerLLM(_make_cfg(sandbox="danger-full-access"))
+
     def test_turn_input_and_effort(self):
         _, fake, _ = run_generate(
             prompt="write code",
@@ -502,6 +526,7 @@ class TestCodexAppServerConfig(unittest.TestCase):
                             "reasoning_effort": "medium",
                             "codex_bin": "/opt/codex/bin/codex",
                             "cwd": "/srv/empty",
+                            "sandbox": "workspace-write",
                         }
                     ],
                 }
@@ -516,6 +541,7 @@ class TestCodexAppServerConfig(unittest.TestCase):
         llm = CodexAppServerLLM(model)
         self.assertEqual(llm.codex_bin, "/opt/codex/bin/codex")
         self.assertEqual(llm.cwd, "/srv/empty")
+        self.assertEqual(llm.sandbox, "workspace-write")
 
     def test_provider_propagates_from_llm_config(self):
         from openevolve.config import Config

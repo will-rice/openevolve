@@ -34,7 +34,9 @@ Notes:
   newline-delimited JSON-RPC over its stdio (the protocol's default transport),
   and shuts it down again. Threads are non-interactive: tool approvals are set
   to "never" and the workspace sandbox to read-only, so the model can answer
-  but not mutate the tree while generating a response.
+  but not mutate the tree while generating a response. `sandbox: workspace-write`
+  lets a turn write under its cwd alone (no network, no temporary directories),
+  for tools that need a writable directory, such as `uv run`'s cache.
 - The stdio transport is unsupported on Windows; the backend expects a POSIX
   shell there.
 """
@@ -59,6 +61,20 @@ logger = logging.getLogger(__name__)
 
 # Union of reasoning efforts documented for the GPT-5.x / Codex model families.
 VALID_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
+
+# Each thread/start sandbox mode and its turn's sandboxPolicy (`codex app-server
+# generate-json-schema`: SandboxMode, ReadOnly- and WorkspaceWriteSandboxPolicy).
+# workspace-write leaves out $TMPDIR and /tmp, so the cwd is the only writable root.
+SANDBOX_POLICIES = {
+    "read-only": {"type": "readOnly", "networkAccess": False},
+    "workspace-write": {
+        "type": "workspaceWrite",
+        "writableRoots": [],
+        "networkAccess": False,
+        "excludeTmpdirEnvVar": True,
+        "excludeSlashTmp": True,
+    },
+}
 
 _CLIENT_INFO = {"name": "openevolve", "title": "OpenEvolve", "version": "1.0.0"}
 
@@ -223,6 +239,12 @@ class CodexAppServerLLM(LLMInterface):
         self.retry_delay = _cfg_value(model_cfg, "retry_delay", 5)
         self.reasoning_effort = getattr(model_cfg, "reasoning_effort", None)
         self.cwd = getattr(model_cfg, "cwd", None)
+        self.sandbox = _cfg_value(model_cfg, "sandbox", "read-only")
+        if self.sandbox not in SANDBOX_POLICIES:
+            raise ValueError(
+                f"Invalid sandbox: {self.sandbox}. "
+                f"Expected one of {', '.join(SANDBOX_POLICIES)}"
+            )
         self.codex_bin = _cfg_value(model_cfg, "codex_bin", "codex")
         if (
             self.reasoning_effort is not None
@@ -371,7 +393,7 @@ class CodexAppServerLLM(LLMInterface):
             thread_params: Dict[str, Any] = {
                 "model": self.model,
                 "approvalPolicy": "never",
-                "sandbox": "read-only",
+                "sandbox": self.sandbox,
             }
             if self.cwd:
                 thread_params["cwd"] = self.cwd
@@ -390,7 +412,7 @@ class CodexAppServerLLM(LLMInterface):
             turn_params: Dict[str, Any] = {
                 "threadId": thread_id,
                 "input": [{"type": "text", "text": prompt}],
-                "sandboxPolicy": {"type": "readOnly", "networkAccess": False},
+                "sandboxPolicy": SANDBOX_POLICIES[self.sandbox],
             }
             if self.reasoning_effort is not None:
                 turn_params["effort"] = self.reasoning_effort
