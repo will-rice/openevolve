@@ -244,6 +244,7 @@ class EvolutionTracer:
         llm_response: Optional[str] = None,
         token_usage: Optional[Dict[str, Any]] = None,
         island_id: Optional[int] = None,
+        editable_blocks: Optional[List[str]] = None,
     ) -> None:
         """
         Record an iteration that did not yield a child program, including ones that timed
@@ -263,6 +264,7 @@ class EvolutionTracer:
             "evolution_mode": evolution_mode,
             "island_id": island_id,
             "token_usage": token_usage,
+            "editable_blocks": editable_blocks,
         }
         if self.include_prompts:
             record["prompt"] = prompt

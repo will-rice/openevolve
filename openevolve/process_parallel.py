@@ -113,6 +113,9 @@ class SerializableResult:
     token_usage: Optional[Dict[str, Any]] = None
     # "diff" or "full_rewrite": the mode this iteration prompted and parsed with
     evolution_mode: Optional[str] = None
+    # The block set this iteration was confined to (evolve_block_sets), None when
+    # unscoped; recorded on failures too, so outcomes can be compared per set
+    editable_blocks: Optional[List[str]] = None
 
 
 EVOLUTION_MODE_DIFF = "diff"
@@ -406,6 +409,7 @@ def _run_iteration(
                 llm_response=llm_response,
                 parent_id=parent.id,
                 target_island=db_snapshot.get("sampling_island"),
+                editable_blocks=editable_blocks,
             )
 
         import uuid
@@ -1105,6 +1109,7 @@ class ProcessParallelController:
                             llm_response=result.llm_response,
                             token_usage=result.token_usage,
                             island_id=result.target_island,
+                            editable_blocks=result.editable_blocks,
                         )
                 elif result.child_program_dict:
                     successful_iterations += 1

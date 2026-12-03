@@ -573,6 +573,8 @@ class TestWorkerEvolveBlockSets(_WorkerTestBase):
         self.assertIn(
             "All edits were outside the EVOLVE-BLOCK regions named ['MAIN']", result.error
         )
+        # The rejection carries its set, for per-set outcomes in the failure trace
+        self.assertEqual(result.editable_blocks, ["MAIN"])
         self.evaluator.evaluate_program.assert_not_called()
 
     def test_renamed_block_is_rejected(self):

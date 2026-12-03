@@ -73,6 +73,7 @@ def _failure(iteration):
         token_usage={"completion_tokens": 7},
         target_island=0,
         evolution_mode="diff",
+        editable_blocks=["MAIN", "END"],
     )
 
 
@@ -138,6 +139,8 @@ class TestControllerTraceFailures(unittest.TestCase):
         [failure] = self._read(self.tracer.failures_path)
         self.assertEqual(failure["iteration"], 1)
         self.assertEqual(failure["evolution_mode"], "diff")
+        # The set it was confined to, so outcomes can be compared per set
+        self.assertEqual(failure["editable_blocks"], ["MAIN", "END"])
         self.assertEqual(failure["error"], "No valid diffs found in response")
         self.assertEqual(failure["llm_response"], "I would not change anything.")
         self.assertEqual(failure["parent_id"], "seed")
