@@ -83,6 +83,19 @@ class TestWorkerConfigSerialization(unittest.TestCase):
         process_parallel_module._worker_init(config_dict, "evaluator.py", None)
         return process_parallel_module._worker_config
 
+    def test_every_llm_field_reaches_worker(self):
+        self.config.llm.rewrite_timeout = 10800
+        self.config.llm.rewrite_reasoning_effort = "xhigh"
+        worker_config = self._round_trip()
+        self.assertEqual(worker_config.llm.rewrite_timeout, 10800)
+        self.assertEqual(worker_config.llm.rewrite_reasoning_effort, "xhigh")
+        for f in fields(type(self.config.llm)):
+            if f.name in ("models", "evaluator_models"):
+                continue
+            self.assertEqual(
+                getattr(worker_config.llm, f.name), getattr(self.config.llm, f.name), f.name
+            )
+
     def test_enforce_evolve_blocks_reaches_worker(self):
         worker_config = self._round_trip()
         self.assertTrue(worker_config.enforce_evolve_blocks)

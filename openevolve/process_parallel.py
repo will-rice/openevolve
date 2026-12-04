@@ -891,18 +891,9 @@ class ProcessParallelController:
             }
 
             return {
-                "llm": {
-                    "models": [asdict(m) for m in config.llm.models],
-                    "evaluator_models": [asdict(m) for m in config.llm.evaluator_models],
-                    "api_base": config.llm.api_base,
-                    "api_key": config.llm.api_key,
-                    "temperature": config.llm.temperature,
-                    "top_p": config.llm.top_p,
-                    "max_tokens": config.llm.max_tokens,
-                    "timeout": config.llm.timeout,
-                    "retries": config.llm.retries,
-                    "retry_delay": config.llm.retry_delay,
-                },
+                # Every llm field too: a hand-picked list dropped llm.rewrite_timeout and
+                # rewrite_reasoning_effort, so workers ran rewrites on the model's own
+                "llm": asdict(config.llm),
                 "prompt": asdict(config.prompt),
                 "database": asdict(config.database),
                 "evaluator": asdict(config.evaluator),
