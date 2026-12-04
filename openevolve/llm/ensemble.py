@@ -9,9 +9,9 @@ import math
 import random
 from typing import Any, Dict, List, Optional, Tuple, Type
 
+from openevolve.config import LLMModelConfig
 from openevolve.llm.base import LLMInterface
 from openevolve.llm.openai import OpenAILLM, ReplyT
-from openevolve.config import LLMModelConfig
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +123,8 @@ class LLMEnsemble:
             logger._ensemble_logged = True
 
         self.last_usage: Optional[Dict[str, Any]] = None
+        # The program file the latest call's turn left (codex app-server's turn_program)
+        self.last_turn_program: Optional[str] = None
         # Usage summed over every call since the last take_usage()
         self._usage: Optional[Dict[str, Any]] = None
         # Configured name of the model sampled for the latest request
@@ -174,8 +176,10 @@ class LLMEnsemble:
         return res
 
     def _record_usage(self, model: LLMInterface) -> None:
-        """Keep the usage `model` reported for the call it just answered"""
+        """Keep the usage `model` reported for the call it just answered, and the program
+        file its turn left (turn_program)"""
         self.last_usage = getattr(model, "last_usage", None)
+        self.last_turn_program = getattr(model, "last_turn_program", None)
         if isinstance(self.last_usage, dict):
             self._usage = add_usage(self._usage, dict(self.last_usage, calls=1))
 

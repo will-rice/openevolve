@@ -283,6 +283,7 @@ def run_generate(
         return fake
 
     llm = CodexAppServerLLM(_make_cfg(**(cfg_overrides or {})))
+    captured["llm"] = llm
     outcome = {}
 
     def _execute():
@@ -441,8 +442,11 @@ class TestGenerationProtocol(unittest.TestCase):
                 },
                 kwargs={"program": "x = 1\n"},
             )
+            llm = captured["llm"]
             self.assertEqual(captured["listing"], ["program.py"])
             self.assertEqual(captured["program"], "x = 1\n")
+            # Read back as the turn left it, before its directory is removed
+            self.assertEqual(llm.last_turn_program, "x = 1\n")
 
     def test_turn_program_needs_the_requests_program(self):
         llm = CodexAppServerLLM(

@@ -128,6 +128,12 @@ it out. The prompt uses the `structured_diff_user`, `structured_full_rewrite_use
 override like the others (a `structured_full_rewrite_user.txt` in it replaces the rewrite
 one); the reply is stored as its JSON in prompt logs and the evolution trace.
 
+With a codex_app_server model that sets `turn_program: <name>` (and `turn_directory: true`), a
+full rewrite's reply has no `code`: each turn's directory starts with the parent as that file,
+and the program is the file as the turn leaves it (`FileRewriteReply`), since a program of
+hundreds of thousands of characters is too long for a reply. A retry's turn starts from the
+program it fixes.
+
 It requires the OpenAI or codex_app_server provider, no `manual_mode`, and an endpoint that
 supports JSON-schema response formats.
 

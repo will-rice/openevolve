@@ -40,7 +40,8 @@ Notes:
   `turn_directory: true` runs each turn in a new temporary directory under cwd that
   holds a link to each of cwd's symbolic links and is removed after the turn, so a
   turn writes where no other turn looks. `turn_program: <name>` also writes the
-  request's program (the worker's parent) there under that name.
+  request's program (the worker's parent) there under that name, and reads it back
+  when the turn ends (`last_turn_program`): a full rewrite's program is that file.
 - The stdio transport is unsupported on Windows; the backend expects a POSIX
   shell there.
 """
@@ -249,6 +250,8 @@ class CodexAppServerLLM(LLMInterface):
         self.cwd = getattr(model_cfg, "cwd", None)
         self.turn_directory = bool(_cfg_value(model_cfg, "turn_directory", False))
         self.turn_program = getattr(model_cfg, "turn_program", None)
+        # turn_program's file as the latest turn left it; None if it removed the file
+        self.last_turn_program: Optional[str] = None
         if self.turn_program is not None and not self.turn_directory:
             raise ValueError("turn_program writes into the turn's directory: set turn_directory")
         self.sandbox = _cfg_value(model_cfg, "sandbox", "read-only")
@@ -462,7 +465,11 @@ class CodexAppServerLLM(LLMInterface):
                     turn_params["outputSchema"] = output_schema
                 session.request("turn/start", turn_params, deadline)
 
-                return self._collect_response(session, deadline)
+                response = self._collect_response(session, deadline)
+                if self.turn_program is not None:
+                    left = Path(cwd) / self.turn_program
+                    self.last_turn_program = left.read_text() if left.is_file() else None
+                return response
             finally:
                 session.close()
 

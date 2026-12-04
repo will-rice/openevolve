@@ -23,6 +23,8 @@ from openevolve.llm.structured import (
     CodeEdit,
     EditReply,
     EditReplyWithChangesDescription,
+    FileRewriteReply,
+    FileRewriteReplyWithChangesDescription,
     RewriteReply,
     RewriteReplyWithChangesDescription,
 )
@@ -183,17 +185,27 @@ class TestStructuredOutputPrompts(unittest.TestCase):
 class _StructuredWorkerTestBase(_WorkerTestBase):
     """Run the worker with a structured model sampled"""
 
-    def _run(self, reply, llm_error=None):
+    def _run(self, reply, llm_error=None, turn_program=None, left=()):
+        """`left`: the program file each call's turn leaves (turn_program), in order"""
         self.llm_response = None if reply is None else reply.model_dump_json()
         llm = MagicMock()
         llm.generate_structured_with_context = AsyncMock(return_value=reply, side_effect=llm_error)
+        if left:
+            files = iter(left)
+            replies = iter(llm_error or [reply] * len(left))
+
+            async def answer(*args, **kwargs):
+                llm.last_turn_program = next(files)
+                return next(replies)
+
+            llm.generate_structured_with_context = AsyncMock(side_effect=answer)
         llm.generate_with_context = AsyncMock()
         llm.last_usage = USAGE
         llm.last_model = MODEL
         llm.sample_index.return_value = 1
         llm.models_cfg = [
             LLMModelConfig(name="text-model"),
-            LLMModelConfig(name=MODEL, structured_output=True),
+            LLMModelConfig(name=MODEL, structured_output=True, turn_program=turn_program),
         ]
         self.llm = llm
         with patch.multiple(
@@ -664,3 +676,59 @@ class TestStructuredOutputEnsemble(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFileRewriteWorker(_StructuredWorkerTestBase):
+    """A rewrite with a turn_program model evaluates the file its turn left"""
+
+    def setUp(self):
+        super().setUp()
+        self.config.diff_based_evolution = False
+        self._use_changes_description()
+
+    def _reply(self, description="1. Set x to 5"):
+        return FileRewriteReplyWithChangesDescription(
+            explanation="why", changes_description=description
+        )
+
+    def test_the_turns_file_is_evaluated(self):
+        result = self._run(self._reply(), turn_program="program.py", left=["x = 5\ny = 1"])
+        self.assertIsNone(result.error)
+        self.assertEqual(self.evaluated_code(), "x = 5\ny = 1")
+        self.assertEqual(result.child_program_dict["changes_description"], "1. Set x to 5")
+        kwargs = self.llm.generate_structured_with_context.call_args.kwargs
+        self.assertIs(kwargs["output_type"], FileRewriteReplyWithChangesDescription)
+        self.assertEqual(kwargs["program"], "x = 1\ny = 1")
+
+    def test_without_changes_description_the_reply_is_the_explanation(self):
+        self.config.prompt.programs_as_changes_description = False
+        reply = FileRewriteReply(explanation="why")
+        result = self._run(reply, turn_program="program.py", left=["x = 5\ny = 1"])
+        self.assertIsNone(result.error)
+        kwargs = self.llm.generate_structured_with_context.call_args.kwargs
+        self.assertIs(kwargs["output_type"], FileRewriteReply)
+
+    def test_a_turn_that_removed_the_file_is_rejected(self):
+        result = self._run(self._reply(), turn_program="program.py", left=[None])
+        self.assertIn("The turn left no program.py", result.error)
+        self.evaluator.evaluate_program.assert_not_called()
+
+    def test_the_unchanged_file_is_rejected(self):
+        result = self._run(self._reply(), turn_program="program.py", left=["x = 1\ny = 1"])
+        self.assertIn("Rewrite is identical to the parent program", result.error)
+
+    def test_a_retry_starts_from_the_program_it_fixes(self):
+        self.evaluator.check_program.side_effect = ["F821 undefined name 'z'", ""]
+        result = self._run(
+            self._reply(),
+            llm_error=[self._reply("1. Use z"), self._reply("1. Set x to 5")],
+            turn_program="program.py",
+            left=["x = z\ny = 1", "x = 5\ny = 1"],
+        )
+        self.assertIsNone(result.error)
+        self.assertEqual(self.evaluated_code(), "x = 5\ny = 1")
+        first, second = self.llm.generate_structured_with_context.call_args_list
+        self.assertEqual(first.kwargs["program"], "x = 1\ny = 1")
+        self.assertEqual(second.kwargs["program"], "x = z\ny = 1")
+        retry = second.kwargs["messages"][2]["content"]
+        self.assertIn("program.py now holds the program your previous reply produced", retry)

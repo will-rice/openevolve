@@ -47,6 +47,12 @@ CODE_CHECK_RETRY_REWRITE = (
     "Give the whole rewritten program again{changes_description}, fixing the reported problems."
 )
 CODE_CHECK_RETRY_CHANGES_DESCRIPTION = " and the whole updated changes description"
+# What a retry asks of a full rewrite whose program is the turn's file (turn_program)
+CODE_CHECK_RETRY_FILE = (
+    "{name} now holds the program your previous reply produced: fix the reported problems "
+    "there, since your program is {name} as you leave it, and give your explanation"
+    "{changes_description} again."
+)
 # Sent, in the same conversation, after a reply whose program failed its evaluation
 # (utils.metrics_utils.is_failed_evaluation), with the evaluation's artifacts rendered as
 # PromptSampler renders them, and the same redo wording as CODE_CHECK_RETRY_PROMPT
@@ -443,14 +449,24 @@ def _run_iteration(
 
         import uuid
 
+        # A structured full rewrite with a model whose turn leaves the program as a file
+        # (codex app-server's turn_program) takes the program from that file
+        turn_program = _worker_llm_ensemble.models_cfg[model_index].turn_program
+        file_rewrite = structured_output and not diff_based and turn_program is not None
         # What a retry (failed code check or evaluation) asks the model to send again
-        redo = (CODE_CHECK_RETRY_DIFF if diff_based else CODE_CHECK_RETRY_REWRITE).format(
-            changes_description=(
-                CODE_CHECK_RETRY_CHANGES_DESCRIPTION
-                if _worker_config.prompt.programs_as_changes_description
-                else ""
-            )
+        changes_description = (
+            CODE_CHECK_RETRY_CHANGES_DESCRIPTION
+            if _worker_config.prompt.programs_as_changes_description
+            else ""
         )
+        if file_rewrite:
+            redo = CODE_CHECK_RETRY_FILE.format(
+                name=turn_program, changes_description=changes_description
+            )
+        else:
+            redo = (CODE_CHECK_RETRY_DIFF if diff_based else CODE_CHECK_RETRY_REWRITE).format(
+                changes_description=changes_description
+            )
         # A full rewrite's own reasoning effort and timeout (llm.rewrite_*), over the model's
         # The parent as a file in the turn's directory (codex app-server's turn_program)
         request_kwargs = {"program": parent.code}
@@ -469,11 +485,19 @@ def _run_iteration(
                     from openevolve.llm.structured import (
                         EditReply,
                         EditReplyWithChangesDescription,
+                        FileRewriteReply,
+                        FileRewriteReplyWithChangesDescription,
                         RewriteReply,
                         RewriteReplyWithChangesDescription,
                     )
 
-                    if _worker_config.prompt.programs_as_changes_description:
+                    if file_rewrite:
+                        output_type = (
+                            FileRewriteReplyWithChangesDescription
+                            if _worker_config.prompt.programs_as_changes_description
+                            else FileRewriteReply
+                        )
+                    elif _worker_config.prompt.programs_as_changes_description:
                         output_type = (
                             EditReplyWithChangesDescription
                             if diff_based
@@ -592,7 +616,13 @@ def _run_iteration(
                         max_lines=_worker_config.prompt.diff_summary_max_lines,
                     )
             else:
-                if structured_output:
+                if file_rewrite:
+                    new_code = _worker_llm_ensemble.last_turn_program
+                    if new_code is None:
+                        return _reject(error=f"The turn left no {turn_program}")
+                    if _worker_config.prompt.programs_as_changes_description:
+                        child_changes_desc = reply.changes_description
+                elif structured_output:
                     new_code = reply.code
                     if _worker_config.prompt.programs_as_changes_description:
                         child_changes_desc = reply.changes_description
@@ -719,6 +749,9 @@ def _run_iteration(
                     retry_message = EVALUATION_RETRY_PROMPT_WITHOUT_ARTIFACTS.format(
                         keep=EVALUATION_RETRY_KEEP, redo=redo
                     )
+            # The retry's turn starts from the program it fixes, not the parent
+            if file_rewrite:
+                request_kwargs["program"] = child_code
             # Appended, so the earlier turns stay a stable prefix for the provider's cache
             messages = messages + [
                 {"role": "assistant", "content": llm_response},
