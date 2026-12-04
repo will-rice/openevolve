@@ -37,18 +37,25 @@ Notes:
   but not mutate the tree while generating a response. `sandbox: workspace-write`
   lets a turn write under its cwd alone (no network, no temporary directories),
   for tools that need a writable directory, such as `uv run`'s cache.
+  `turn_directory: true` runs each turn in a new temporary directory under cwd that
+  holds a link to each of cwd's symbolic links and is removed after the turn, so a
+  turn writes where no other turn looks.
 - The stdio transport is unsupported on Windows; the backend expects a POSIX
   shell there.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
+import os
 import queue
 import subprocess
+import tempfile
 import threading
 import time
 from collections import deque
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Type, TypeVar
 
 from pydantic import BaseModel
@@ -239,6 +246,7 @@ class CodexAppServerLLM(LLMInterface):
         self.retry_delay = _cfg_value(model_cfg, "retry_delay", 5)
         self.reasoning_effort = getattr(model_cfg, "reasoning_effort", None)
         self.cwd = getattr(model_cfg, "cwd", None)
+        self.turn_directory = bool(_cfg_value(model_cfg, "turn_directory", False))
         self.sandbox = _cfg_value(model_cfg, "sandbox", "read-only")
         if self.sandbox not in SANDBOX_POLICIES:
             raise ValueError(
@@ -390,49 +398,61 @@ class CodexAppServerLLM(LLMInterface):
         effort: Optional[str] = None,
     ) -> str:
         deadline = time.monotonic() + timeout
-        session = self._start_session()
-        try:
-            # JSON-RPC handshake (any request before this is rejected by the server).
-            session.request("initialize", {"clientInfo": _CLIENT_INFO}, deadline)
-            session.notify("initialized")
+        with contextlib.ExitStack() as stack:
+            cwd = self.cwd
+            if self.turn_directory:
+                # A new directory under cwd holding a link to each of its symbolic links,
+                # so the turn sees the same inputs and nothing a turn before it wrote
+                base = Path(self.cwd or os.getcwd())
+                cwd = stack.enter_context(tempfile.TemporaryDirectory(dir=base, prefix="turn-"))
+                for entry in base.iterdir():
+                    if entry.is_symlink():
+                        (Path(cwd) / entry.name).symlink_to(entry.resolve())
+            session = self._start_session(cwd)
+            try:
+                # JSON-RPC handshake (any request before this is rejected by the server).
+                session.request("initialize", {"clientInfo": _CLIENT_INFO}, deadline)
+                session.notify("initialized")
 
-            # Auth boundary: the app-server owns the ChatGPT login and token
-            # refresh; verify it has a usable subscription account up front.
-            self._ensure_authenticated(session, deadline)
+                # Auth boundary: the app-server owns the ChatGPT login and token
+                # refresh; verify it has a usable subscription account up front.
+                self._ensure_authenticated(session, deadline)
 
-            thread_params: Dict[str, Any] = {
-                "model": self.model,
-                "approvalPolicy": "never",
-                "sandbox": self.sandbox,
-            }
-            if self.cwd:
-                thread_params["cwd"] = self.cwd
-            thread_result = session.request("thread/start", thread_params, deadline)
-            thread_id = (thread_result or {}).get("thread", {}).get("id")
-            if not thread_id:
-                raise RuntimeError(f"codex app-server returned no thread id: {thread_result}")
+                thread_params: Dict[str, Any] = {
+                    "model": self.model,
+                    "approvalPolicy": "never",
+                    "sandbox": self.sandbox,
+                }
+                if cwd:
+                    thread_params["cwd"] = cwd
+                thread_result = session.request("thread/start", thread_params, deadline)
+                thread_id = (thread_result or {}).get("thread", {}).get("id")
+                if not thread_id:
+                    raise RuntimeError(f"codex app-server returned no thread id: {thread_result}")
 
-            if history:
-                # Raw Responses API items appended to the thread's model-visible history
-                # (ThreadInjectItemsParams in `codex app-server generate-json-schema`)
-                session.request(
-                    "thread/inject_items", {"threadId": thread_id, "items": list(history)}, deadline
-                )
+                if history:
+                    # Raw Responses API items appended to the thread's model-visible history
+                    # (ThreadInjectItemsParams in `codex app-server generate-json-schema`)
+                    session.request(
+                        "thread/inject_items",
+                        {"threadId": thread_id, "items": list(history)},
+                        deadline,
+                    )
 
-            turn_params: Dict[str, Any] = {
-                "threadId": thread_id,
-                "input": [{"type": "text", "text": prompt}],
-                "sandboxPolicy": SANDBOX_POLICIES[self.sandbox],
-            }
-            if effort is not None:
-                turn_params["effort"] = effort
-            if output_schema is not None:
-                turn_params["outputSchema"] = output_schema
-            session.request("turn/start", turn_params, deadline)
+                turn_params: Dict[str, Any] = {
+                    "threadId": thread_id,
+                    "input": [{"type": "text", "text": prompt}],
+                    "sandboxPolicy": SANDBOX_POLICIES[self.sandbox],
+                }
+                if effort is not None:
+                    turn_params["effort"] = effort
+                if output_schema is not None:
+                    turn_params["outputSchema"] = output_schema
+                session.request("turn/start", turn_params, deadline)
 
-            return self._collect_response(session, deadline)
-        finally:
-            session.close()
+                return self._collect_response(session, deadline)
+            finally:
+                session.close()
 
     def _ensure_authenticated(self, session: _AppServerSession, deadline: float) -> None:
         result = session.request("account/read", {}, deadline) or {}
@@ -479,7 +499,7 @@ class CodexAppServerLLM(LLMInterface):
             )
         return text
 
-    def _start_session(self) -> _AppServerSession:
+    def _start_session(self, cwd: Optional[str]) -> _AppServerSession:
         proc = subprocess.Popen(
             self._build_command(),
             stdin=subprocess.PIPE,
@@ -487,7 +507,7 @@ class CodexAppServerLLM(LLMInterface):
             stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
-            cwd=self.cwd,
+            cwd=cwd,
         )
         return _AppServerSession(proc)
 

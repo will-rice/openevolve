@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import subprocess
+import tempfile
 import threading
 import unittest
 from unittest.mock import MagicMock, patch
@@ -242,6 +243,7 @@ def _make_cfg(**overrides):
         "reasoning_effort": None,
         "cwd": None,
         "sandbox": None,
+        "turn_directory": None,
         "codex_bin": None,
         "init_client": None,
         "provider": None,
@@ -269,6 +271,10 @@ def run_generate(
 
     def _popen(cmd, **kwargs_):
         captured["cmd"] = cmd
+        captured["cwd"] = kwargs_["cwd"]
+        # What the turn's directory holds when the app-server starts in it
+        if captured["cwd"] is not None and os.path.isdir(captured["cwd"]):
+            captured["listing"] = sorted(os.listdir(captured["cwd"]))
         return fake
 
     llm = CodexAppServerLLM(_make_cfg(**(cfg_overrides or {})))
@@ -402,6 +408,30 @@ class TestGenerationProtocol(unittest.TestCase):
                 "excludeSlashTmp": True,
             },
         )
+
+    def test_each_turn_runs_in_a_new_directory_with_the_links(self):
+        with tempfile.TemporaryDirectory() as base:
+            inputs = os.path.join(base, "inputs")
+            os.mkdir(inputs)
+            os.symlink(inputs, os.path.join(base, "competition"))
+            with open(os.path.join(base, "leftover.py"), "w") as leftover:
+                leftover.write("x = 1\n")
+            _, fake, captured = run_generate(cfg_overrides={"turn_directory": True, "cwd": base})
+            turn = captured["cwd"]
+            self.assertEqual(os.path.dirname(turn), base)
+            self.assertEqual(captured["listing"], ["competition"])
+            params = next(p for m, p in fake.requests if m == "thread/start")
+            self.assertEqual(params["cwd"], turn)
+            # Removed after the turn; the base and its files stay
+            self.assertFalse(os.path.exists(turn))
+            self.assertEqual(sorted(os.listdir(base)), ["competition", "inputs", "leftover.py"])
+
+    def test_without_turn_directory_a_turn_runs_in_cwd(self):
+        with tempfile.TemporaryDirectory() as base:
+            _, fake, captured = run_generate(cfg_overrides={"cwd": base})
+            self.assertEqual(captured["cwd"], base)
+            params = next(p for m, p in fake.requests if m == "thread/start")
+            self.assertEqual(params["cwd"], base)
 
     def test_an_unknown_sandbox_is_refused(self):
         with self.assertRaisesRegex(ValueError, "Invalid sandbox: danger-full-access"):

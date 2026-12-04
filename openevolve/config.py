@@ -103,6 +103,10 @@ class LLMModelConfig:
     codex_bin: Optional[str] = None
     cwd: Optional[str] = None
     sandbox: Optional[str] = None
+    # Codex app-server: run each turn in a new temporary directory under `cwd` (or the
+    # process's), holding a link to each of its symbolic links and removed after the
+    # turn, so no turn sees what another wrote
+    turn_directory: Optional[bool] = None
 
     # Manual mode (human-in-the-loop)
     manual_mode: Optional[bool] = None
