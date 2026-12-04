@@ -890,10 +890,18 @@ class ProcessParallelController:
                 if f.name not in nested_sections
             }
 
+            # Every llm field too: a hand-picked list dropped llm.rewrite_timeout and
+            # rewrite_reasoning_effort, so workers ran rewrites on the model's own. The
+            # primary/secondary model fields are already in `models`; sent again, the
+            # worker's LLMConfig.__post_init__ would append them as models once more
+            llm = asdict(config.llm) | {
+                "primary_model": None,
+                "primary_model_weight": None,
+                "secondary_model": None,
+                "secondary_model_weight": None,
+            }
             return {
-                # Every llm field too: a hand-picked list dropped llm.rewrite_timeout and
-                # rewrite_reasoning_effort, so workers ran rewrites on the model's own
-                "llm": asdict(config.llm),
+                "llm": llm,
                 "prompt": asdict(config.prompt),
                 "database": asdict(config.database),
                 "evaluator": asdict(config.evaluator),
