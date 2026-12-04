@@ -107,6 +107,9 @@ class LLMModelConfig:
     # process's), holding a link to each of its symbolic links and removed after the
     # turn, so no turn sees what another wrote
     turn_directory: Optional[bool] = None
+    # Codex app-server, with turn_directory: write the request's program (the worker's
+    # parent) into the turn's directory under this name
+    turn_program: Optional[str] = None
 
     # Manual mode (human-in-the-loop)
     manual_mode: Optional[bool] = None

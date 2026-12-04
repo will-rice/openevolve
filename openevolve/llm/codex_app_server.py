@@ -39,7 +39,8 @@ Notes:
   for tools that need a writable directory, such as `uv run`'s cache.
   `turn_directory: true` runs each turn in a new temporary directory under cwd that
   holds a link to each of cwd's symbolic links and is removed after the turn, so a
-  turn writes where no other turn looks.
+  turn writes where no other turn looks. `turn_program: <name>` also writes the
+  request's program (the worker's parent) there under that name.
 - The stdio transport is unsupported on Windows; the backend expects a POSIX
   shell there.
 """
@@ -247,6 +248,9 @@ class CodexAppServerLLM(LLMInterface):
         self.reasoning_effort = getattr(model_cfg, "reasoning_effort", None)
         self.cwd = getattr(model_cfg, "cwd", None)
         self.turn_directory = bool(_cfg_value(model_cfg, "turn_directory", False))
+        self.turn_program = getattr(model_cfg, "turn_program", None)
+        if self.turn_program is not None and not self.turn_directory:
+            raise ValueError("turn_program writes into the turn's directory: set turn_directory")
         self.sandbox = _cfg_value(model_cfg, "sandbox", "read-only")
         if self.sandbox not in SANDBOX_POLICIES:
             raise ValueError(
@@ -338,6 +342,10 @@ class CodexAppServerLLM(LLMInterface):
         timeout = kwargs.get("timeout", self.timeout)
         # A request's own effort, as llm/openai.py takes one, over the model's
         effort = kwargs.get("reasoning_effort", self.reasoning_effort)
+        # The program the request is about (the worker's parent), which turn_program needs
+        program = kwargs.get("program")
+        if self.turn_program is not None and program is None:
+            raise ValueError("turn_program needs the request's program (kwargs['program'])")
         if effort is not None and effort not in VALID_REASONING_EFFORTS:
             raise ValueError(
                 f"Invalid reasoning_effort: {effort}. "
@@ -353,7 +361,7 @@ class CodexAppServerLLM(LLMInterface):
                     loop.run_in_executor(
                         None,
                         lambda: self._run_app_server(
-                            prompt, timeout, output_schema, history, effort
+                            prompt, timeout, output_schema, history, effort, program
                         ),
                     ),
                     timeout=timeout + 30,
@@ -396,6 +404,7 @@ class CodexAppServerLLM(LLMInterface):
         output_schema: Optional[Dict[str, Any]] = None,
         history: Sequence[Dict[str, Any]] = (),
         effort: Optional[str] = None,
+        program: Optional[str] = None,
     ) -> str:
         deadline = time.monotonic() + timeout
         with contextlib.ExitStack() as stack:
@@ -408,6 +417,9 @@ class CodexAppServerLLM(LLMInterface):
                 for entry in base.iterdir():
                     if entry.is_symlink():
                         (Path(cwd) / entry.name).symlink_to(entry.resolve())
+                # The request's program as a file, for the model to edit and run
+                if self.turn_program is not None and program is not None:
+                    (Path(cwd) / self.turn_program).write_text(program)
             session = self._start_session(cwd)
             try:
                 # JSON-RPC handshake (any request before this is rejected by the server).

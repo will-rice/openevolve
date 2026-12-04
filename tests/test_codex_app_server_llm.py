@@ -244,6 +244,7 @@ def _make_cfg(**overrides):
         "cwd": None,
         "sandbox": None,
         "turn_directory": None,
+        "turn_program": None,
         "codex_bin": None,
         "init_client": None,
         "provider": None,
@@ -275,6 +276,10 @@ def run_generate(
         # What the turn's directory holds when the app-server starts in it
         if captured["cwd"] is not None and os.path.isdir(captured["cwd"]):
             captured["listing"] = sorted(os.listdir(captured["cwd"]))
+            program = os.path.join(captured["cwd"], "program.py")
+            if os.path.exists(program):
+                with open(program) as written:
+                    captured["program"] = written.read()
         return fake
 
     llm = CodexAppServerLLM(_make_cfg(**(cfg_overrides or {})))
@@ -425,6 +430,30 @@ class TestGenerationProtocol(unittest.TestCase):
             # Removed after the turn; the base and its files stay
             self.assertFalse(os.path.exists(turn))
             self.assertEqual(sorted(os.listdir(base)), ["competition", "inputs", "leftover.py"])
+
+    def test_the_turn_directory_holds_the_requests_program(self):
+        with tempfile.TemporaryDirectory() as base:
+            _, _, captured = run_generate(
+                cfg_overrides={
+                    "turn_directory": True,
+                    "turn_program": "program.py",
+                    "cwd": base,
+                },
+                kwargs={"program": "x = 1\n"},
+            )
+            self.assertEqual(captured["listing"], ["program.py"])
+            self.assertEqual(captured["program"], "x = 1\n")
+
+    def test_turn_program_needs_the_requests_program(self):
+        llm = CodexAppServerLLM(
+            _make_cfg(turn_directory=True, turn_program="program.py", cwd="/srv/work")
+        )
+        with self.assertRaisesRegex(ValueError, "needs the request's program"):
+            asyncio.run(llm.generate("p"))
+
+    def test_turn_program_needs_a_turn_directory(self):
+        with self.assertRaisesRegex(ValueError, "set turn_directory"):
+            CodexAppServerLLM(_make_cfg(turn_program="program.py"))
 
     def test_without_turn_directory_a_turn_runs_in_cwd(self):
         with tempfile.TemporaryDirectory() as base:
