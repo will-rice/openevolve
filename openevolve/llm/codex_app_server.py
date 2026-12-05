@@ -42,6 +42,10 @@ Notes:
   turn writes where no other turn looks. `turn_program: <name>` also writes the
   request's program (the worker's parent) there under that name, and reads it back
   when the turn ends (`last_turn_program`): a full rewrite's program is that file.
+  `turn_pending: <glob>` with `turn_pending_done: <suffix>` names work a turn starts
+  that it must wait for (files under its directory, each done when the file with
+  that suffix is beside it): the turn's deadline waits while any is pending, and a
+  reply sent while one runs starts a new turn of the thread, until all have answered.
 - The stdio transport is unsupported on Windows; the backend expects a POSIX
   shell there.
 """
@@ -58,7 +62,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Type, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Sequence, Type, TypeVar
 
 from pydantic import BaseModel
 
@@ -67,6 +71,14 @@ from openevolve.llm.base import LLMInterface
 ReplyT = TypeVar("ReplyT", bound=BaseModel)
 
 logger = logging.getLogger(__name__)
+
+# Sent as a new turn of the same thread when a turn replies while work it started is
+# pending (turn_pending)
+TURN_PENDING_PROMPT = (
+    "You replied while work you started was still running: {pending}. Wait for each one's "
+    "answer, the file ending in {done} beside it, read it, and then reply again, in the same "
+    "format."
+)
 
 # Union of reasoning efforts documented for the GPT-5.x / Codex model families.
 VALID_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
@@ -250,6 +262,14 @@ class CodexAppServerLLM(LLMInterface):
         self.cwd = getattr(model_cfg, "cwd", None)
         self.turn_directory = bool(_cfg_value(model_cfg, "turn_directory", False))
         self.turn_program = getattr(model_cfg, "turn_program", None)
+        # Work the turn starts that it must wait for: files matching turn_pending under the
+        # turn's directory, each done when the file with suffix turn_pending_done is beside it
+        self.turn_pending = getattr(model_cfg, "turn_pending", None)
+        self.turn_pending_done = getattr(model_cfg, "turn_pending_done", None)
+        if (self.turn_pending is None) != (self.turn_pending_done is None):
+            raise ValueError("turn_pending and turn_pending_done go together")
+        if self.turn_pending is not None and not self.turn_directory:
+            raise ValueError("turn_pending looks in the turn's directory: set turn_directory")
         # turn_program's file as the latest turn left it; None if it removed the file
         self.last_turn_program: Optional[str] = None
         if self.turn_program is not None and not self.turn_directory:
@@ -367,7 +387,8 @@ class CodexAppServerLLM(LLMInterface):
                             prompt, timeout, output_schema, history, effort, program
                         ),
                     ),
-                    timeout=timeout + 30,
+                    # With turn_pending, the turn's own deadline waits for its pending work
+                    timeout=None if self.turn_pending is not None else timeout + 30,
                 )
             except FileNotFoundError:
                 logger.error(
@@ -465,7 +486,34 @@ class CodexAppServerLLM(LLMInterface):
                     turn_params["outputSchema"] = output_schema
                 session.request("turn/start", turn_params, deadline)
 
-                response = self._collect_response(session, deadline)
+                def pending() -> List[str]:
+                    """The turn's pending work, relative to its directory"""
+                    if self.turn_pending is None:
+                        return []
+                    return sorted(
+                        str(path.relative_to(cwd))
+                        for path in Path(cwd).glob(self.turn_pending)
+                        if not path.with_suffix(self.turn_pending_done).exists()
+                    )
+
+                def extend() -> Optional[float]:
+                    """A new deadline while work is pending; None when nothing is"""
+                    return time.monotonic() + timeout if pending() else None
+
+                response = self._collect_response(session, deadline, extend)
+                # A reply sent while its work runs is sent back until that work answers
+                while waiting := pending():
+                    turn_params["input"] = [
+                        {
+                            "type": "text",
+                            "text": TURN_PENDING_PROMPT.format(
+                                pending=", ".join(waiting), done=self.turn_pending_done
+                            ),
+                        }
+                    ]
+                    deadline = time.monotonic() + timeout
+                    session.request("turn/start", turn_params, deadline)
+                    response = self._collect_response(session, deadline, extend)
                 if self.turn_program is not None:
                     left = Path(cwd) / self.turn_program
                     self.last_turn_program = left.read_text() if left.is_file() else None
@@ -488,15 +536,28 @@ class CodexAppServerLLM(LLMInterface):
                 "keep the default OpenAI provider."
             )
 
-    def _collect_response(self, session: _AppServerSession, deadline: float) -> str:
+    def _collect_response(
+        self,
+        session: _AppServerSession,
+        deadline: float,
+        extend: Callable[[], Optional[float]],
+    ) -> str:
         """Stream notifications until the turn finishes; return the agent message.
 
         The agent text arrives as `item/completed` notifications
-        (`item.type == "agentMessage"`); `turn/completed` closes the turn.
+        (`item.type == "agentMessage"`); `turn/completed` closes the turn. At the deadline,
+        `extend` gives a later one while the turn's work is pending (turn_pending).
         """
         text: Optional[str] = None
         while True:
-            message = session.next_message(deadline)
+            try:
+                message = session.next_message(deadline)
+            except asyncio.TimeoutError:
+                later = extend()
+                if later is None:
+                    raise
+                deadline = later
+                continue
             if message.get("id") is not None:
                 continue  # a response, not a notification
             method = message.get("method")

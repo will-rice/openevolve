@@ -110,6 +110,12 @@ class LLMModelConfig:
     # Codex app-server, with turn_directory: write the request's program (the worker's
     # parent) into the turn's directory under this name
     turn_program: Optional[str] = None
+    # Codex app-server, with turn_directory: work a turn starts that it must wait for, a
+    # glob under its directory, each done when the file with suffix turn_pending_done is
+    # beside it; the turn's deadline waits for it, and a reply sent while it runs is sent
+    # back until it answers
+    turn_pending: Optional[str] = None
+    turn_pending_done: Optional[str] = None
 
     # Manual mode (human-in-the-loop)
     manual_mode: Optional[bool] = None

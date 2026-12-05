@@ -12,6 +12,7 @@ import os
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -182,6 +183,7 @@ class FakeAppServer:
                     {"account": AUTHENTICATED_ACCOUNT, "requiresOpenaiAuth": False},
                 )
         elif method == "thread/start":
+            self.cwd = params.get("cwd")
             self._reply(
                 request_id,
                 {"thread": {"id": "thread-123", "model": params.get("model")}},
@@ -190,6 +192,34 @@ class FakeAppServer:
             self._reply(request_id, {})
         elif self.scenario == "crash_after_thread" and method == "turn/start":
             return False  # hang up: the client must see EOF
+        elif method == "turn/start" and self.scenario in ("pending_try", "slow_pending"):
+            # The first turn starts a try and replies; the next one finds its answer
+            self.turns = getattr(self, "turns", 0) + 1
+            tries = os.path.join(self.cwd, "tries")
+            self._reply(
+                request_id,
+                {"threadId": "thread-123", "turn": {"id": "turn-1", "status": "inProgress"}},
+            )
+            if self.turns == 1:
+                os.makedirs(tries)
+                with open(os.path.join(tries, "a.py"), "w") as program:
+                    program.write("x = 1\n")
+                if self.scenario == "slow_pending":
+                    time.sleep(2.5)
+            else:
+                with open(os.path.join(tries, "a.answer"), "w") as answer:
+                    answer.write("combined_score: 1.0\n")
+            self._notify(
+                "item/completed",
+                {
+                    "threadId": "thread-123",
+                    "item": {"id": "item-0", "type": "agentMessage", "text": "hello world"},
+                },
+            )
+            self._notify(
+                "turn/completed",
+                {"threadId": "thread-123", "turn": {"id": "turn-1", "status": "completed"}},
+            )
         elif method == "turn/start":
             self._reply(
                 request_id,
@@ -245,6 +275,8 @@ def _make_cfg(**overrides):
         "sandbox": None,
         "turn_directory": None,
         "turn_program": None,
+        "turn_pending": None,
+        "turn_pending_done": None,
         "codex_bin": None,
         "init_client": None,
         "provider": None,
@@ -454,6 +486,46 @@ class TestGenerationProtocol(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "needs the request's program"):
             asyncio.run(llm.generate("p"))
+
+    def test_a_reply_sent_while_a_try_runs_is_sent_back_until_it_answers(self):
+        with tempfile.TemporaryDirectory() as base:
+            outcome, fake, _ = run_generate(
+                "pending_try",
+                cfg_overrides={
+                    "turn_directory": True,
+                    "turn_pending": "**/tries/*.py",
+                    "turn_pending_done": ".answer",
+                    "cwd": base,
+                },
+            )
+        self.assertIsNone(outcome["error"])
+        turns = [p for m, p in fake.requests if m == "turn/start"]
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(
+            turns[1]["input"][0]["text"],
+            process_turn_pending_prompt("tries/a.py"),
+        )
+
+    def test_the_deadline_waits_while_a_try_runs(self):
+        with tempfile.TemporaryDirectory() as base:
+            outcome, fake, _ = run_generate(
+                "slow_pending",
+                cfg_overrides={
+                    "timeout": 1,
+                    "turn_directory": True,
+                    "turn_pending": "**/tries/*.py",
+                    "turn_pending_done": ".answer",
+                    "cwd": base,
+                },
+            )
+        self.assertIsNone(outcome["error"])
+        self.assertEqual(outcome["result"], "hello world")
+
+    def test_turn_pending_needs_its_done_suffix_and_a_turn_directory(self):
+        with self.assertRaisesRegex(ValueError, "go together"):
+            CodexAppServerLLM(_make_cfg(turn_pending="**/tries/*.py"))
+        with self.assertRaisesRegex(ValueError, "set turn_directory"):
+            CodexAppServerLLM(_make_cfg(turn_pending="**/tries/*.py", turn_pending_done=".answer"))
 
     def test_turn_program_needs_a_turn_directory(self):
         with self.assertRaisesRegex(ValueError, "set turn_directory"):
@@ -711,3 +783,10 @@ class TestStructuredOutput(unittest.TestCase):
             }
         )
         self.assertTrue(config.llm.models[0].structured_output)
+
+
+def process_turn_pending_prompt(pending):
+    """TURN_PENDING_PROMPT as the provider fills it for `pending` and `.answer`"""
+    from openevolve.llm.codex_app_server import TURN_PENDING_PROMPT
+
+    return TURN_PENDING_PROMPT.format(pending=pending, done=".answer")
