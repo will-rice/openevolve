@@ -117,6 +117,10 @@ class LLMModelConfig:
     turn_pending: Optional[str] = None
     turn_pending_done: Optional[str] = None
 
+    # The iterations this model serves: "diff" or "full_rewrite"; None serves both. An
+    # iteration draws, by weight, among the models that serve its kind
+    iterations: Optional[str] = None
+
     # Manual mode (human-in-the-loop)
     manual_mode: Optional[bool] = None
     _manual_queue_dir: Optional[str] = None

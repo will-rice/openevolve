@@ -926,8 +926,14 @@ class TestWorkerRewriteRequest(_WorkerTestBase):
         self.assertEqual(kwargs["reasoning_effort"], "xhigh")
         self.assertEqual(kwargs["timeout"], 7200)
 
+    def test_each_iteration_draws_a_model_for_its_kind(self):
+        self.config.diff_based_evolution = False
+        self._run(self.REWRITE)
+        self.llm.sample_index.assert_called_once_with("full_rewrite")
+
     def test_a_diff_asks_with_the_models(self):
         self._run(VALID_BLOCK)
+        self.llm.sample_index.assert_called_once_with("diff")
         kwargs = self.llm.generate_with_context.await_args.kwargs
         self.assertNotIn("reasoning_effort", kwargs)
         self.assertNotIn("timeout", kwargs)

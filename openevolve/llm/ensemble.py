@@ -75,6 +75,11 @@ def _create_model(model_cfg: LLMModelConfig) -> LLMInterface:
     return OpenAILLM(model_cfg)
 
 
+# The kinds of iteration a model may be limited to (LLMModelConfig.iterations); None
+# serves both
+ITERATION_KINDS = (None, "diff", "full_rewrite")
+
+
 class LLMEnsemble:
     """Ensemble of LLMs"""
 
@@ -95,6 +100,12 @@ class LLMEnsemble:
             self.weights = [weight / scale for weight in self.weights]
             total = sum(self.weights)
         self.weights = [weight / total for weight in self.weights]
+        for model in models_cfg:
+            if model.iterations not in ITERATION_KINDS:
+                raise ValueError(
+                    f"{model.name}'s iterations is {model.iterations!r}, not one of "
+                    f"{ITERATION_KINDS}"
+                )
 
         self.models = [_create_model(model_cfg) for model_cfg in models_cfg]
 
@@ -208,9 +219,20 @@ class LLMEnsemble:
         digest = hashlib.sha256(f"{seed}:{self._iteration}:request".encode()).digest()
         return {**kwargs, "seed": int.from_bytes(digest[:4], "big") & 0x7FFFFFFF}
 
-    def sample_index(self) -> int:
-        """Index of a model sampled from the ensemble based on weights"""
-        index = self.random_state.choices(range(len(self.models)), weights=self.weights, k=1)[0]
+    def sample_index(self, iteration: Optional[str] = None) -> int:
+        """Index of a model sampled from the ensemble based on weights; given the kind of
+        `iteration` ("diff" or "full_rewrite"), among the models that serve it
+
+        Raises:
+            ValueError: No model with a positive weight serves `iteration`
+        """
+        weights = [
+            weight if iteration is None or model.iterations in (None, iteration) else 0.0
+            for model, weight in zip(self.models_cfg, self.weights)
+        ]
+        if sum(weights) <= 0:
+            raise ValueError(f"No model with a positive weight serves {iteration} iterations")
+        index = self.random_state.choices(range(len(self.models)), weights=weights, k=1)[0]
         self.last_model = self.models_cfg[index].name
         logger.info(f"Sampled model: {self.last_model}")
         return index

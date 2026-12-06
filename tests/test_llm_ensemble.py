@@ -2,11 +2,12 @@
 Tests for LLMEnsemble in openevolve.llm.ensemble
 """
 
-from typing import Any, Dict, List
 import unittest
-from openevolve.llm.ensemble import LLMEnsemble
+from typing import Any, Dict, List
+
 from openevolve.config import LLMModelConfig
 from openevolve.llm.base import LLMInterface
+from openevolve.llm.ensemble import LLMEnsemble
 
 
 class TestLLMEnsemble(unittest.TestCase):
@@ -73,9 +74,39 @@ class TestEnsembleInit(unittest.TestCase):
             self.assertEqual(ensemble.last_model, models[index].name)
 
 
+class TestIterationModels(unittest.TestCase):
+    """A model limited to one kind of iteration is drawn only for that kind"""
+
+    def setUp(self):
+        self.models = [
+            LLMModelConfig(name="fast", weight=1.0, iterations="diff"),
+            LLMModelConfig(name="strong", weight=1.0, iterations="full_rewrite"),
+            LLMModelConfig(name="any", weight=1.0),
+        ]
+        self.ensemble = LLMEnsemble(self.models)
+
+    def drawn(self, iteration):
+        return {self.models[self.ensemble.sample_index(iteration)].name for _ in range(60)}
+
+    def test_each_kind_draws_its_models_and_the_unlimited_ones(self):
+        self.assertEqual(self.drawn("diff"), {"fast", "any"})
+        self.assertEqual(self.drawn("full_rewrite"), {"strong", "any"})
+        self.assertEqual(self.drawn(None), {"fast", "strong", "any"})
+
+    def test_a_kind_no_model_serves_is_refused(self):
+        ensemble = LLMEnsemble([LLMModelConfig(name="fast", weight=1.0, iterations="diff")])
+        with self.assertRaisesRegex(ValueError, "No model with a positive weight serves"):
+            ensemble.sample_index("full_rewrite")
+
+    def test_an_unknown_kind_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "not one of"):
+            LLMEnsemble([LLMModelConfig(name="x", weight=1.0, iterations="rewrite")])
+
+
 class TestTokenUsageLogging(unittest.IsolatedAsyncioTestCase):
     async def test_openai_llm_token_usage_logging_and_propagation(self):
         from unittest.mock import AsyncMock, MagicMock
+
         from openevolve.llm.openai import OpenAILLM
 
         cfg = LLMModelConfig(
@@ -219,6 +250,7 @@ class TestUsageSum(unittest.IsolatedAsyncioTestCase):
 
     def test_add_usage(self):
         from unittest.mock import MagicMock
+
         from openevolve.llm.ensemble import add_usage, take_usage
 
         generation = {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}

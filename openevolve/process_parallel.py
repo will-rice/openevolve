@@ -397,7 +397,7 @@ def _run_iteration(
         best_programs_only = island_programs[: _worker_config.prompt.num_top_programs]
 
         # The sampled model decides whether the prompt asks for a structured reply
-        model_index = _worker_llm_ensemble.sample_index()
+        model_index = _worker_llm_ensemble.sample_index(evolution_mode)
         structured_output = _worker_llm_ensemble.models_cfg[model_index].structured_output
 
         # Build prompt

@@ -137,6 +137,20 @@ program it fixes.
 It requires the OpenAI or codex_app_server provider, no `manual_mode`, and an endpoint that
 supports JSON-schema response formats.
 
+### Models by iteration
+
+```yaml
+llm:
+  models:
+    - name: "fast-model"
+      iterations: diff           # drawn only for diff iterations
+    - name: "strong-model"
+      iterations: full_rewrite   # drawn only for full rewrites
+```
+
+Each iteration draws its model by weight among those that serve its kind; a model without
+`iterations` serves both. An iteration whose kind no model serves is refused.
+
 ### Full-rewrite requests
 
 ```yaml
