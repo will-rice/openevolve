@@ -396,9 +396,11 @@ def _run_iteration(
         # Best programs only (for previous attempts section, focused on top performers)
         best_programs_only = island_programs[: _worker_config.prompt.num_top_programs]
 
-        # The sampled model decides whether the prompt asks for a structured reply
+        # The sampled model decides whether the prompt asks for a structured reply, and
+        # may name its own user template
         model_index = _worker_llm_ensemble.sample_index(evolution_mode)
         structured_output = _worker_llm_ensemble.models_cfg[model_index].structured_output
+        user_template = _worker_llm_ensemble.models_cfg[model_index].user_template
 
         # Build prompt
         if _worker_config.prompt.programs_as_changes_description:
@@ -420,6 +422,7 @@ def _run_iteration(
             language=_worker_config.language,
             evolution_round=iteration,
             diff_based_evolution=diff_based,
+            template_key=user_template,
             program_artifacts=parent_artifacts,
             feature_dimensions=db_snapshot.get("feature_dimensions", []),
             current_changes_description=parent_changes_desc,

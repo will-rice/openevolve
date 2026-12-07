@@ -151,6 +151,16 @@ llm:
 Each iteration draws its model by weight among those that serve its kind; a model without
 `iterations` serves both. An iteration whose kind no model serves is refused.
 
+A model can also name its own user template, a template in `prompt.template_dir`, used in
+place of the one its iteration's kind selects; for example, for a model without the tools
+another model's template describes:
+
+```yaml
+    - name: "api-model"
+      iterations: diff
+      user_template: api_structured_diff_user   # prompt.template_dir/api_structured_diff_user.txt
+```
+
 ### Full-rewrite requests
 
 ```yaml

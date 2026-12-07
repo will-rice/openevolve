@@ -120,6 +120,10 @@ class LLMModelConfig:
     # The iterations this model serves: "diff" or "full_rewrite"; None serves both. An
     # iteration draws, by weight, among the models that serve its kind
     iterations: Optional[str] = None
+    # The user template this model is prompted with, by name (a template in
+    # prompt.template_dir), in place of the one its iteration's kind selects; pair it
+    # with `iterations` so the template fits the one kind the model serves
+    user_template: Optional[str] = None
 
     # Manual mode (human-in-the-loop)
     manual_mode: Optional[bool] = None

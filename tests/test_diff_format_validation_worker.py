@@ -58,6 +58,7 @@ class _WorkerTestBase(unittest.TestCase):
 
         self.sampler = MagicMock()
         self.sampler.build_prompt.return_value = {"system": "sys", "user": "usr"}
+        self.models = [LLMModelConfig(name=MODEL)]
 
     def _run(self, llm_response, llm_error=None, usage=USAGE):
         self.llm_response = llm_response
@@ -66,7 +67,7 @@ class _WorkerTestBase(unittest.TestCase):
         llm.last_usage = usage
         llm.last_model = MODEL
         llm.sample_index.return_value = 0
-        llm.models_cfg = [LLMModelConfig(name=MODEL)]
+        llm.models_cfg = self.models
         self.llm = llm
         # Worker globals are only created in worker processes, hence create=True.
         with patch.multiple(
@@ -930,6 +931,17 @@ class TestWorkerRewriteRequest(_WorkerTestBase):
         self.config.diff_based_evolution = False
         self._run(self.REWRITE)
         self.llm.sample_index.assert_called_once_with("full_rewrite")
+
+    def test_a_model_without_a_user_template_gets_its_kinds(self):
+        self._run(VALID_BLOCK)
+        self.assertIsNone(self.sampler.build_prompt.call_args.kwargs["template_key"])
+
+    def test_a_models_user_template_replaces_its_kinds(self):
+        self.models = [LLMModelConfig(name=MODEL, user_template="api_diff_user")]
+        self._run(VALID_BLOCK)
+        self.assertEqual(
+            self.sampler.build_prompt.call_args.kwargs["template_key"], "api_diff_user"
+        )
 
     def test_a_diff_asks_with_the_models(self):
         self._run(VALID_BLOCK)
