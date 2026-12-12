@@ -67,6 +67,7 @@ class PromptSampler:
         island_id: Optional[int] = None,
         structured_output: bool = False,
         editable_blocks: Optional[List[str]] = None,
+        parent_attempts: Optional[List[Dict[str, str]]] = None,
         **kwargs: Any,
     ) -> Dict[str, str]:
         """
@@ -89,6 +90,9 @@ class PromptSampler:
                 rather than SEARCH/REPLACE text; selects the structured_* default templates
             editable_blocks: Names of the evolve blocks this iteration may edit, rendered
                 into the {editable_blocks} placeholder; None renders it empty
+            parent_attempts: The parent's latest finished iterations (Program.attempts),
+                which "Previous Attempts" shows in place of previous_programs when given
+                (prompt.previous_attempts="parent")
             **kwargs: Additional keys to replace in the user prompt
 
         Returns:
@@ -154,7 +158,12 @@ class PromptSampler:
 
         # Format evolution history
         evolution_history = self._format_evolution_history(
-            previous_programs, top_programs, inspirations, language, feature_dimensions
+            previous_programs,
+            top_programs,
+            inspirations,
+            language,
+            feature_dimensions,
+            parent_attempts,
         )
 
         # Format artifacts section if enabled and available
@@ -295,8 +304,12 @@ class PromptSampler:
         inspirations: List[Dict[str, Any]],
         language: str,
         feature_dimensions: Optional[List[str]] = None,
+        parent_attempts: Optional[List[Dict[str, str]]] = None,
     ) -> str:
-        """Format the evolution history for the prompt"""
+        """Format the evolution history for the prompt
+
+        With parent_attempts, "Previous Attempts" shows them, newest first, each with its
+        {changes} and {outcome} ({performance} is empty), in place of previous_programs"""
         # Get templates
         history_template = self.template_manager.get_template("evolution_history")
         previous_attempt_template = self.template_manager.get_template("previous_attempt")
@@ -305,6 +318,18 @@ class PromptSampler:
         # Format previous attempts (most recent first)
         previous_attempts_str = ""
         selected_previous = previous_programs[-min(3, len(previous_programs)) :]
+        if parent_attempts is not None:
+            selected_previous = []
+            for i, attempt in enumerate(reversed(parent_attempts)):
+                previous_attempts_str += (
+                    previous_attempt_template.format(
+                        attempt_number=len(parent_attempts) - i,
+                        changes=attempt["changes"],
+                        performance="",
+                        outcome=attempt["outcome"],
+                    )
+                    + "\n\n"
+                )
 
         for i, program in enumerate(reversed(selected_previous)):
             attempt_number = len(previous_programs) - i

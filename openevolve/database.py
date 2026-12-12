@@ -35,6 +35,11 @@ from openevolve.utils.metrics_utils import get_fitness_score, safe_numeric_avera
 
 logger = logging.getLogger(__name__)
 
+# How many of a program's latest finished iterations it keeps (Program.attempts), all of
+# which a prompt shows (prompt.previous_attempts="parent"): the three the upstream
+# "Previous Attempts" section shows
+PARENT_ATTEMPTS = 3
+
 
 @contextmanager
 def _strategy_boundary():
@@ -128,6 +133,11 @@ class Program:
 
     # Embedding vector for novelty rejection sampling
     embedding: Optional[List[float]] = None
+
+    # This program's latest finished iterations as a parent, oldest first, at most
+    # PARENT_ATTEMPTS: each {"changes": the reply's explanation, "outcome": how it ended}
+    # (ProgramDatabase.record_attempt, prompt.previous_attempts="parent")
+    attempts: List[Dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary representation"""
@@ -2699,6 +2709,19 @@ class ProgramDatabase:
             )
 
     # Artifact storage and retrieval methods
+
+    def record_attempt(self, parent_id: str, attempt: Dict[str, str]) -> None:
+        """Keep one finished iteration on its parent, dropping the oldest past PARENT_ATTEMPTS
+
+        Args:
+            parent_id: ID of the iteration's parent; a parent the population has since
+                dropped keeps nothing
+            attempt: {"changes": the reply's explanation, "outcome": how it ended}
+        """
+        parent = self.programs.get(parent_id)
+        if parent is None:
+            return
+        parent.attempts = (parent.attempts + [attempt])[-PARENT_ATTEMPTS:]
 
     def store_artifacts(self, program_id: str, artifacts: Dict[str, Union[str, bytes]]) -> None:
         """

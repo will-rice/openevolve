@@ -90,6 +90,8 @@ prompt:
   # Number of examples to include in the prompt
   num_top_programs: 3                 # Number of top-performing programs to include
   num_diverse_programs: 2             # Number of diverse programs to include
+  previous_attempts: "top_programs"   # "Previous Attempts": the island's top programs, or "parent":
+                                      # the parent's own latest iterations (needs structured_output)
 
   # Template stochasticity
   use_template_stochasticity: true    # Use random variations in templates for diversity

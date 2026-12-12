@@ -333,6 +333,13 @@ class PromptConfig:
 
     # Number of examples to include in the prompt
     num_top_programs: int = 3
+    # What the "Previous Attempts" section shows: "top_programs", the island's top
+    # num_top_programs (upstream), or "parent", the parent's own latest finished
+    # iterations (database.PARENT_ATTEMPTS of them), each its reply's explanation and
+    # how it ended, kept or rejected, so a model drawing the parent again sees which
+    # edits were already tried from it. "parent" needs llm.structured_output on every
+    # model, since the explanation is a field of the structured reply.
+    previous_attempts: str = "top_programs"
     num_diverse_programs: int = 2
 
     # Template stochasticity
@@ -713,6 +720,17 @@ class Config:
                 "prompt.programs_as_changes_description=true requires diff_based_evolution=true "
                 "and full_rewrite_probability=0 (plain-text full rewrites cannot reliably update "
                 "code and changes_description together), or llm.structured_output=true on every "
+                f"model; models without it: {text_models}"
+            )
+        if self.prompt.previous_attempts not in ("top_programs", "parent"):
+            raise ValueError(
+                "prompt.previous_attempts must be 'top_programs' or 'parent', got "
+                f"{self.prompt.previous_attempts!r}"
+            )
+        if self.prompt.previous_attempts == "parent" and (text_models or not self.llm.models):
+            raise ValueError(
+                "prompt.previous_attempts='parent' shows each attempt's explanation, a field "
+                "of the structured reply, so it needs llm.structured_output=true on every "
                 f"model; models without it: {text_models}"
             )
         structured_models = [model for model in self.llm.models if model.structured_output]

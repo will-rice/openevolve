@@ -151,6 +151,10 @@ class SerializableResult:
     # The block set this iteration was confined to (evolve_block_sets), None when
     # unscoped; recorded on failures too, so outcomes can be compared per set
     editable_blocks: Optional[List[str]] = None
+    # The iteration as its parent keeps it (ProgramDatabase.record_attempt) when
+    # prompt.previous_attempts is "parent" and a reply was parsed: {"changes": the latest
+    # reply's explanation, "outcome": how the iteration ended}
+    attempt: Optional[Dict[str, str]] = None
 
 
 EVOLUTION_MODE_DIFF = "diff"
@@ -416,7 +420,11 @@ def _run_iteration(
             current_program=parent.code,
             parent_program=parent.code,
             program_metrics=parent.metrics,
-            previous_programs=[p.to_dict() for p in best_programs_only],
+            previous_programs=(
+                []
+                if _worker_config.prompt.previous_attempts == "parent"
+                else [p.to_dict() for p in best_programs_only]
+            ),
             top_programs=[p.to_dict() for p in programs_for_prompt],
             inspirations=[p.to_dict() for p in inspirations],
             language=_worker_config.language,
@@ -429,17 +437,37 @@ def _run_iteration(
             island_id=db_snapshot.get("sampling_island"),
             structured_output=structured_output,
             editable_blocks=editable_blocks,
+            parent_attempts=(
+                parent.attempts if _worker_config.prompt.previous_attempts == "parent" else None
+            ),
         )
 
         iteration_start = time.time()
         llm_response = None
         token_usage = None
 
-        def _reject(error: str) -> SerializableResult:
-            """A failed iteration that still carries what the LLM was asked and answered"""
+        # The latest reply's explanation, for the parent's attempts (previous_attempts)
+        explanation = None
+
+        def _attempt(outcome: str) -> Optional[Dict[str, str]]:
+            """The iteration as its parent keeps it, None unless previous_attempts is
+            "parent" and a reply was parsed (a request that failed tried no change)"""
+            if _worker_config.prompt.previous_attempts != "parent" or explanation is None:
+                return None
+            return {"changes": explanation, "outcome": outcome}
+
+        def _reject(error: str, outcome: Optional[str] = None) -> SerializableResult:
+            """A failed iteration that still carries what the LLM was asked and answered
+
+            Args:
+                error: Why the iteration failed, as logged and traced
+                outcome: How it ended as the parent's attempts show it, when that says
+                    more than `error`
+            """
             if token_usage and token_usage.get("finish_reason") == "length":
                 error += " (response was cut off at llm.max_tokens)"
             return SerializableResult(
+                attempt=_attempt(outcome or error),
                 error=error,
                 iteration=iteration,
                 token_usage=token_usage,
@@ -518,6 +546,7 @@ def _run_iteration(
                         )
                     )
                     llm_response = reply.model_dump_json()
+                    explanation = reply.explanation
                 else:
                     llm_response = _run_worker_async(
                         _worker_llm_ensemble.generate_with_context(
@@ -762,7 +791,14 @@ def _run_iteration(
             ]
 
         if _worker_config.reject_failed_evaluations and is_failed_evaluation(child_metrics):
-            return _reject(error="Evaluation failed")
+            return _reject(
+                error="Evaluation failed",
+                outcome=(
+                    f"Evaluation failed:\n{_worker_prompt_sampler._render_artifacts(artifacts)}"
+                    if artifacts
+                    else None
+                ),
+            )
         if _worker_config.reject_unchanged_metrics and child_metrics == parent.metrics:
             return _reject(error="Evaluation is identical to the parent's")
 
@@ -802,6 +838,7 @@ def _run_iteration(
             iteration=iteration,
             target_island=target_island,
             token_usage=token_usage,
+            attempt=_attempt(f"Evaluated: {format_metrics_safe(child_metrics)}"),
         )
 
     except Exception as e:
@@ -1187,6 +1224,8 @@ class ProcessParallelController:
                     total_llm_calls += result.token_usage.get("calls", 1)
                     token_str = f" | tokens: {tt} (prompt: {pt}, completion: {ct})"
 
+                if result.attempt is not None:
+                    self.database.record_attempt(result.parent_id, result.attempt)
                 if result.error:
                     self.last_iteration_error = result.error
                     if result.error.startswith("Generated code exceeds maximum length"):

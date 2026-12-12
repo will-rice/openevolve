@@ -1,0 +1,183 @@
+"""
+Tests for prompt.previous_attempts="parent": a parent keeps its latest finished iterations
+(Program.attempts) and "Previous Attempts" shows them in place of the island's top programs
+"""
+
+import http.server
+import json
+import os
+import subprocess
+import sys
+import threading
+
+import pytest
+
+from openevolve.config import Config, LLMModelConfig
+from openevolve.database import PARENT_ATTEMPTS, Program, ProgramDatabase
+from openevolve.prompt.sampler import PromptSampler
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+EVALUATOR_CODE = """
+def evaluate(program_path):
+    return {"combined_score": 0.5}
+"""
+
+
+def test_a_parent_keeps_its_latest_attempts():
+    config = Config()
+    config.database.in_memory = True
+    db = ProgramDatabase(config.database)
+    db.add(Program(id="parent", code="x = 1", metrics={"combined_score": 0.5}))
+
+    for i in range(PARENT_ATTEMPTS + 2):
+        db.record_attempt("parent", {"changes": f"try {i}", "outcome": "Evaluation failed"})
+    db.record_attempt("gone", {"changes": "lost", "outcome": "Evaluation failed"})
+
+    assert [a["changes"] for a in db.get("parent").attempts] == [
+        f"try {i}" for i in range(2, PARENT_ATTEMPTS + 2)
+    ]
+
+
+def test_parent_attempts_need_structured_replies():
+    config = Config()
+    config.llm.models = [LLMModelConfig(name="text-model")]
+    config.prompt.previous_attempts = "parent"
+    with pytest.raises(ValueError, match="structured_output"):
+        config.validate_evolution_mode()
+
+    config.prompt.previous_attempts = "latest"
+    with pytest.raises(ValueError, match="'top_programs' or 'parent'"):
+        config.validate_evolution_mode()
+
+
+def test_previous_attempts_shows_the_parents_attempts_newest_first():
+    config = Config()
+    sampler = PromptSampler(config.prompt)
+    top = {
+        "id": "top",
+        "code": "def top_program(): pass",
+        "metrics": {"combined_score": 0.9},
+        "metadata": {},
+    }
+
+    prompt = sampler.build_prompt(
+        current_program="x = 1",
+        program_metrics={"combined_score": 0.5},
+        previous_programs=[],
+        top_programs=[top],
+        parent_attempts=[
+            {"changes": "older edit", "outcome": "Evaluation is identical to the parent's"},
+            {"changes": "newer edit", "outcome": "Evaluated: combined_score=0.4000"},
+        ],
+    )
+
+    history = prompt["user"].split("## Previous Attempts")[1].split("## Top Performing")[0]
+    assert history.index("Attempt 2") < history.index("newer edit") < history.index("Attempt 1")
+    assert "- Outcome: Evaluated: combined_score=0.4000" in history
+    assert "- Outcome: Evaluation is identical to the parent's" in history
+    assert "top_program" not in history
+
+
+class _StructuredReplyHandler(http.server.BaseHTTPRequestHandler):
+    """Answers each chat completion with a structured edit that leaves the score unchanged,
+    keeping every request's prompt"""
+
+    prompts: list = []
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.prompts.append(request["messages"][-1]["content"])
+        n = len(self.prompts)
+        reply = {
+            "explanation": f"edit number {n}",
+            "edits": [{"search": "    return 0", "replace": f"    return 0  # {n}"}],
+        }
+        body = json.dumps(
+            {
+                "id": f"chatcmpl-{n}",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "stub-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": json.dumps(reply)},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
+            }
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_a_rejected_attempt_reaches_the_next_prompt_from_its_parent(tmp_path):
+    """A run end to end: the first child builds the parent's score and is rejected, and the
+    third iteration, from the same parent, shows that attempt's explanation and outcome. The
+    controller submits its first num_workers * 2 iterations from one snapshot, so the
+    second iteration's prompt predates the first's result"""
+    server = http.server.HTTPServer(("127.0.0.1", 0), _StructuredReplyHandler)
+    _StructuredReplyHandler.prompts = []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        program_file = tmp_path / "initial_program.py"
+        program_file.write_text(
+            "# EVOLVE-BLOCK-START\ndef f():\n    return 0\n# EVOLVE-BLOCK-END\n"
+        )
+        eval_file = tmp_path / "evaluator.py"
+        eval_file.write_text(EVALUATOR_CODE)
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            "llm:\n"
+            f"  api_base: http://127.0.0.1:{server.server_port}/v1\n"
+            "  primary_model: stub-model\n"
+            "  structured_output: true\n"
+            "  retries: 0\n"
+            "  timeout: 30\n"
+            "prompt:\n"
+            "  previous_attempts: parent\n"
+            "database:\n"
+            "  num_islands: 1\n"
+            "evaluator:\n"
+            "  parallel_evaluations: 1\n"
+            "reject_unchanged_metrics: true\n"
+            "evaluation_retries: 0\n"
+        )
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "openevolve.cli",
+                str(program_file),
+                str(eval_file),
+                "--config",
+                str(config_file),
+                "--iterations",
+                "3",
+                "--output",
+                str(tmp_path / "out"),
+            ],
+            cwd=REPO_ROOT,
+            env={**os.environ, "OPENAI_API_KEY": "test-key-for-unit-tests"},
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    prompts = _StructuredReplyHandler.prompts
+    assert len(prompts) == 3, result.stdout + result.stderr
+    assert "edit number 1" not in prompts[0]
+    history = prompts[2].split("## Previous Attempts")[1].split("## Top Performing")[0]
+    assert "- Changes: edit number 1" in history
+    assert "- Outcome: Evaluation is identical to the parent's" in history
