@@ -2223,6 +2223,8 @@ class ProgramDatabase:
             generation=migrant.generation,
             metrics=migrant.metrics.copy(),
             metadata={**migrant.metadata, "island": target_island, "migrant": True},
+            artifacts_json=migrant.artifacts_json,
+            artifact_dir=migrant.artifact_dir,
         )
         if self.add(migrant_copy, target_island=target_island) is not None:
             logger.info("Program %s migrated to island %d", migrant_copy.id[:8], target_island)
