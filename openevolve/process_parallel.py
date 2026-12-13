@@ -1129,32 +1129,22 @@ class ProcessParallelController:
         # Track pending futures by island to maintain distribution
         pending_futures: Dict[int, Future] = {}
         island_pending: Dict[int, List[int]] = {i: [] for i in range(self.num_islands)}
-        batch_size = min(self.num_workers * 2, max_iterations)
-
-        # Submit initial batch - distribute across islands
-        batch_per_island = max(1, batch_size // self.num_islands) if batch_size > 0 else 0
+        # One iteration per worker: its parent is sampled when it is submitted, so an
+        # iteration queued behind a busy worker would run on a stale parent
+        batch_size = min(self.num_workers, max_iterations)
         current_iteration = start_iteration
 
-        if self.island_selector is None:
-            # Preserve the original round-robin distribution by default.
-            for island_id in range(self.num_islands):
-                for _ in range(batch_per_island):
-                    if current_iteration < total_iterations:
-                        future = self._submit_iteration(current_iteration, island_id)
-                        if future:
-                            pending_futures[current_iteration] = future
-                            island_pending[island_id].append(current_iteration)
-                        current_iteration += 1
-        else:
-            # Keep the original initial batch size, but let the policy place each task.
-            initial_slots = min(max_iterations, batch_per_island * self.num_islands)
-            for _ in range(initial_slots):
+        for _ in range(batch_size):
+            if self.island_selector is None:
+                # Round-robin over the islands, by iteration
+                island_id = (current_iteration - start_iteration) % self.num_islands
+            else:
                 island_id = self._select_island(current_iteration, island_pending)
-                future = self._submit_iteration(current_iteration, island_id)
-                if future:
-                    pending_futures[current_iteration] = future
-                    island_pending[island_id].append(current_iteration)
-                current_iteration += 1
+            future = self._submit_iteration(current_iteration, island_id)
+            if future:
+                pending_futures[current_iteration] = future
+                island_pending[island_id].append(current_iteration)
+            current_iteration += 1
 
         next_iteration = current_iteration
         completed_iterations = 0
@@ -1538,28 +1528,17 @@ class ProcessParallelController:
                     break
 
             # Submit one replacement task per completion. Custom policies control
-            # placement; the default path retains the original balancing logic.
-            if self.island_selector is not None:
-                if next_iteration < total_iterations and not self.shutdown_event.is_set():
+            # placement; the default path keeps the round-robin.
+            if next_iteration < total_iterations and not self.shutdown_event.is_set():
+                if self.island_selector is None:
+                    island_id = (next_iteration - start_iteration) % self.num_islands
+                else:
                     island_id = self._select_island(next_iteration, island_pending)
-                    future = self._submit_iteration(next_iteration, island_id)
-                    if future:
-                        pending_futures[next_iteration] = future
-                        island_pending[island_id].append(next_iteration)
-                        next_iteration += 1
-            else:
-                for island_id in range(self.num_islands):
-                    if (
-                        len(island_pending[island_id]) < batch_per_island
-                        and next_iteration < total_iterations
-                        and not self.shutdown_event.is_set()
-                    ):
-                        future = self._submit_iteration(next_iteration, island_id)
-                        if future:
-                            pending_futures[next_iteration] = future
-                            island_pending[island_id].append(next_iteration)
-                            next_iteration += 1
-                            break  # Only submit one iteration per completion to maintain balance
+                future = self._submit_iteration(next_iteration, island_id)
+                if future:
+                    pending_futures[next_iteration] = future
+                    island_pending[island_id].append(next_iteration)
+                    next_iteration += 1
 
         # Handle shutdown
         if self.shutdown_event.is_set():
