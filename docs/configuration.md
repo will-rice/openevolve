@@ -46,6 +46,7 @@ prompt:
   num_top_programs: 3         # Best performers
   num_diverse_programs: 2     # Creative exploration
   previous_attempts: top_programs  # or "parent": the parent's own latest iterations
+                                   # (database.parent_attempts of them, default 3)
   include_artifacts: true     # Execution feedback
   
   # Custom templates

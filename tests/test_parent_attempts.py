@@ -13,7 +13,7 @@ import threading
 import pytest
 
 from openevolve.config import Config, LLMModelConfig
-from openevolve.database import PARENT_ATTEMPTS, Program, ProgramDatabase
+from openevolve.database import Program, ProgramDatabase
 from openevolve.prompt.sampler import PromptSampler
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -27,16 +27,15 @@ def evaluate(program_path):
 def test_a_parent_keeps_its_latest_attempts():
     config = Config()
     config.database.in_memory = True
+    config.database.parent_attempts = 4
     db = ProgramDatabase(config.database)
     db.add(Program(id="parent", code="x = 1", metrics={"combined_score": 0.5}))
 
-    for i in range(PARENT_ATTEMPTS + 2):
+    for i in range(6):
         db.record_attempt("parent", {"changes": f"try {i}", "outcome": "Evaluation failed"})
     db.record_attempt("gone", {"changes": "lost", "outcome": "Evaluation failed"})
 
-    assert [a["changes"] for a in db.get("parent").attempts] == [
-        f"try {i}" for i in range(2, PARENT_ATTEMPTS + 2)
-    ]
+    assert [a["changes"] for a in db.get("parent").attempts] == [f"try {i}" for i in range(2, 6)]
 
 
 def test_parent_attempts_need_structured_replies():

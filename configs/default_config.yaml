@@ -130,6 +130,7 @@ database:
   # Evolutionary parameters
   population_size: 1000               # Maximum number of programs to keep in memory
   archive_size: 100                   # Size of elite archive
+  parent_attempts: 3                  # Latest iterations a parent keeps for previous_attempts: "parent"
   num_islands: 5                      # Number of islands for island model (separate populations)
   # Optional starting program per island index; null/missing starts the island as usual.
   # Entry 0 must be null: island 0 always starts from the initial program given on the

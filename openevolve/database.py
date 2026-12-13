@@ -35,11 +35,6 @@ from openevolve.utils.metrics_utils import get_fitness_score, safe_numeric_avera
 
 logger = logging.getLogger(__name__)
 
-# How many of a program's latest finished iterations it keeps (Program.attempts), all of
-# which a prompt shows (prompt.previous_attempts="parent"): the three the upstream
-# "Previous Attempts" section shows
-PARENT_ATTEMPTS = 3
-
 
 @contextmanager
 def _strategy_boundary():
@@ -135,7 +130,7 @@ class Program:
     embedding: Optional[List[float]] = None
 
     # This program's latest finished iterations as a parent, oldest first, at most
-    # PARENT_ATTEMPTS: each {"changes": the reply's explanation, "outcome": how it ended}
+    # database.parent_attempts: each {"changes": the reply's explanation, "outcome": how it ended}
     # (ProgramDatabase.record_attempt, prompt.previous_attempts="parent")
     attempts: List[Dict[str, str]] = field(default_factory=list)
 
@@ -952,6 +947,14 @@ class ProgramDatabase:
         # Clean up archive - remove missing programs
         original_archive_size = len(self.archive)
         self.archive = {pid for pid in self.archive if pid in self.programs}
+        # A checkpoint saved under a larger archive_size keeps its best programs
+        self.archive = set(
+            sorted(
+                self.archive,
+                key=lambda pid: self._program_rank_key(self.programs[pid]),
+                reverse=True,
+            )[: self.config.archive_size]
+        )
 
         # Clean up island_feature_maps - remove missing programs
         feature_keys_to_remove = []
@@ -2711,7 +2714,7 @@ class ProgramDatabase:
     # Artifact storage and retrieval methods
 
     def record_attempt(self, parent_id: str, attempt: Dict[str, str]) -> None:
-        """Keep one finished iteration on its parent, dropping the oldest past PARENT_ATTEMPTS
+        """Keep one finished iteration on its parent, dropping the oldest past parent_attempts
 
         Args:
             parent_id: ID of the iteration's parent; a parent the population has since
@@ -2721,7 +2724,7 @@ class ProgramDatabase:
         parent = self.programs.get(parent_id)
         if parent is None:
             return
-        parent.attempts = (parent.attempts + [attempt])[-PARENT_ATTEMPTS:]
+        parent.attempts = (parent.attempts + [attempt])[-self.config.parent_attempts :]
 
     def store_artifacts(self, program_id: str, artifacts: Dict[str, Union[str, bytes]]) -> None:
         """

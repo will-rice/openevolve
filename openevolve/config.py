@@ -335,7 +335,7 @@ class PromptConfig:
     num_top_programs: int = 3
     # What the "Previous Attempts" section shows: "top_programs", the island's top
     # num_top_programs (upstream), or "parent", the parent's own latest finished
-    # iterations (database.PARENT_ATTEMPTS of them), each its reply's explanation and
+    # iterations (database.parent_attempts of them), each its reply's explanation and
     # how it ended, kept or rejected, so a model drawing the parent again sees which
     # edits were already tried from it. "parent" needs llm.structured_output on every
     # model, since the explanation is a field of the structured reply.
@@ -394,6 +394,10 @@ class DatabaseConfig:
     # Evolutionary parameters
     population_size: int = 1000
     archive_size: int = 100
+    # How many of a program's latest finished iterations it keeps (Program.attempts), all
+    # of which a prompt shows (prompt.previous_attempts="parent"); 3 is the number of
+    # programs the upstream "Previous Attempts" section shows
+    parent_attempts: int = 3
     num_islands: int = 5
     # Entry i is the program island i starts from; null or missing keeps the default.
     # Island 0 always starts from the initial program passed on the command line.
