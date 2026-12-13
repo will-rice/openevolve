@@ -1247,6 +1247,9 @@ class ProcessParallelController:
                             island_id=result.target_island,
                             editable_blocks=result.editable_blocks,
                         )
+                    # A rejected iteration counts toward the interval too, so a run of
+                    # mostly rejections still saves its iteration count and attempts
+                    self._checkpoint_if_due(completed_iteration, checkpoint_callback)
                 elif result.child_program_dict:
                     successful_iterations += 1
 
