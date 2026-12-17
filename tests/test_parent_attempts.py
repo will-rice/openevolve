@@ -14,6 +14,7 @@ import pytest
 
 from openevolve.config import Config, LLMModelConfig
 from openevolve.database import Program, ProgramDatabase
+from openevolve.process_parallel import evaluated_outcome
 from openevolve.prompt.sampler import PromptSampler
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -180,3 +181,19 @@ def test_a_rejected_attempt_reaches_the_next_prompt_from_its_parent(tmp_path):
     history = prompts[2].split("## Previous Attempts")[1].split("## Top Performing")[0]
     assert "- Changes: edit number 1" in history
     assert "- Outcome: Evaluation is identical to the parent's" in history
+
+
+def test_an_evaluated_outcome_tells_a_tie_from_a_gain_at_full_precision():
+    tie = evaluated_outcome(
+        {"combined_score": 34.54823411896233, "qubits": 36.0},
+        {"combined_score": 34.54823411896233, "qubits": 36.0},
+        ["qubits"],
+    )
+    assert "Evaluated: combined_score=34.5482" in tie
+    assert tie.endswith(
+        "Its fitness, 34.54823411896233, is the same as its parent's, 34.54823411896233."
+    )
+    gain = evaluated_outcome({"combined_score": 34.5483}, {"combined_score": 34.5482}, [])
+    assert gain.endswith("Its fitness, 34.5483, is above its parent's, 34.5482.")
+    loss = evaluated_outcome({"combined_score": 1.0}, {"combined_score": 2.0}, [])
+    assert "is below its parent's" in loss

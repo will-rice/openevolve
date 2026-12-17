@@ -89,12 +89,31 @@ EDITS_OUTSIDE_BLOCKS = (
 # parent (reject_unchanged_metrics). It counts toward evaluation_retries.
 UNCHANGED_METRICS_RETRY_PROMPT = (
     "The program your reply produced evaluates exactly as its parent, so it would be "
-    "discarded: it changed how the code reads, not what it builds. Reply again, in the same "
-    "format, to the first message, with a change to what the program builds; putting the "
-    "parent's code back is discarded too. {redo}"
+    "discarded: it builds what its parent builds, or something whose score the evaluation "
+    "does not tell apart from its parent's. Reply again, in the same format, to the first "
+    "message, with a change that moves the score; putting the parent's code back is "
+    "discarded too. {redo}"
 )
 
 _worker_event_loop = None
+
+
+def evaluated_outcome(
+    child_metrics: Dict[str, Any],
+    parent_metrics: Dict[str, Any],
+    feature_dimensions: List[str],
+) -> str:
+    """An evaluated child's outcome, as its parent's attempts show it (previous_attempts)
+
+    The child's metrics and its fitness against its parent's, both in full: the prompt's
+    scores are rounded to four places, which can show a tie as a gain."""
+    child = get_fitness_score(child_metrics, feature_dimensions)
+    parent = get_fitness_score(parent_metrics, feature_dimensions)
+    side = "above" if child > parent else "below" if child < parent else "the same as"
+    return (
+        f"Evaluated: {format_metrics_safe(child_metrics)}. Its fitness, {child!r}, is "
+        f"{side} its parent's, {parent!r}."
+    )
 
 
 def _close_worker_event_loop():
@@ -838,7 +857,13 @@ def _run_iteration(
             iteration=iteration,
             target_island=target_island,
             token_usage=token_usage,
-            attempt=_attempt(f"Evaluated: {format_metrics_safe(child_metrics)}"),
+            attempt=_attempt(
+                evaluated_outcome(
+                    child_metrics,
+                    parent.metrics,
+                    _worker_config.database.feature_dimensions,
+                )
+            ),
         )
 
     except Exception as e:
