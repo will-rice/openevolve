@@ -345,6 +345,13 @@ class PromptConfig:
     # Template stochasticity
     use_template_stochasticity: bool = True
     template_variations: Dict[str, List[str]] = field(default_factory=dict)
+    # A placeholder of the user template (or of a template variation) filled from an
+    # artifact of the parent, by name: the artifact is a JSON list of {"weight", "text"}
+    # objects, and each prompt takes one text, drawn with probability weight / total. The
+    # evaluator chooses what may be drawn and how often (e.g. one text per part of the
+    # program, weighted by its cost); the artifact itself is not rendered. A parent
+    # without the artifact fails the prompt.
+    artifact_variations: Dict[str, str] = field(default_factory=dict)
 
     # Meta-prompting
     # Note: meta-prompting features not implemented

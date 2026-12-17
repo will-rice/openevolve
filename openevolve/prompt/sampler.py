@@ -2,6 +2,7 @@
 Prompt sampling for OpenEvolve
 """
 
+import json
 import logging
 import math
 import random
@@ -169,11 +170,26 @@ class PromptSampler:
         # Format artifacts section if enabled and available
         artifacts_section = ""
         if self.config.include_artifacts and program_artifacts:
-            artifacts_section = self._render_artifacts(program_artifacts)
+            artifacts_section = self._render_artifacts(
+                {
+                    name: content
+                    for name, content in program_artifacts.items()
+                    if name not in self.config.artifact_variations.values()
+                }
+            )
 
         # Apply stochastic template variations if enabled
         if self.config.use_template_stochasticity:
             user_template = self._apply_template_variations(user_template)
+
+        for placeholder, artifact in self.config.artifact_variations.items():
+            if f"{{{placeholder}}}" in user_template:
+                user_template = user_template.replace(
+                    f"{{{placeholder}}}",
+                    self._draw_artifact_text(program_artifacts or {}, artifact)
+                    .replace("{", "{{")
+                    .replace("}", "}}"),
+                )
 
         # Calculate fitness and feature coordinates for the new template format
         feature_dimensions = feature_dimensions or []
@@ -728,6 +744,24 @@ class PromptSampler:
                 result = result.replace(f"{{{key}}}", chosen_variation)
 
         return result
+
+    def _draw_artifact_text(self, artifacts: Dict[str, Union[str, bytes]], name: str) -> str:
+        """One text of the parent's artifact `name` (prompt.artifact_variations), drawn
+        with probability weight / total
+
+        Raises:
+            ValueError: the parent has no such artifact, or none of its texts has a
+                positive weight
+        """
+        if name not in artifacts:
+            raise ValueError(f"The parent program has no '{name}' artifact to draw from")
+        choices = [choice for choice in json.loads(artifacts[name]) if choice["weight"] > 0]
+        if not choices:
+            raise ValueError(f"The parent's '{name}' artifact has no text with a positive weight")
+        return random.choices(
+            [choice["text"] for choice in choices],
+            weights=[choice["weight"] for choice in choices],
+        )[0]
 
     def _render_artifacts(self, artifacts: Dict[str, Union[str, bytes]]) -> str:
         """
