@@ -125,6 +125,13 @@ class LLMModelConfig:
     # with `iterations` so the template fits the one kind the model serves
     user_template: Optional[str] = None
 
+    # A model at its usage limit (UsageLimitError) is not drawn until its reset, held at
+    # least usage_limit_min_wait seconds, so a reset already past does not spin, and at
+    # most usage_limit_probe seconds, after which one request probes it: a reset can
+    # move earlier, and bought credits end a limit before it
+    usage_limit_min_wait: Optional[float] = None
+    usage_limit_probe: Optional[float] = None
+
     # Manual mode (human-in-the-loop)
     manual_mode: Optional[bool] = None
     _manual_queue_dir: Optional[str] = None
@@ -185,6 +192,11 @@ class LLMConfig(LLMModelConfig):
     # request, and a model that tests its program before replying needs longer
     rewrite_reasoning_effort: Optional[str] = None
     rewrite_timeout: Optional[int] = None
+
+    # See LLMModelConfig.usage_limit_*: a minute, and the 30 minutes qcc's GatedCodex
+    # waited at most between probes of codex's usage limit
+    usage_limit_min_wait: float = 60
+    usage_limit_probe: float = 1800
 
     def __post_init__(self):
         """Post-initialization to set up model configurations"""
@@ -252,6 +264,8 @@ class LLMConfig(LLMModelConfig):
             "reasoning_effort": self.reasoning_effort,
             "manual_mode": self.manual_mode,
             "structured_output": self.structured_output,
+            "usage_limit_min_wait": self.usage_limit_min_wait,
+            "usage_limit_probe": self.usage_limit_probe,
         }
         self.update_model_params(shared_config)
 
@@ -313,6 +327,8 @@ class LLMConfig(LLMModelConfig):
             "random_seed": self.random_seed,
             "reasoning_effort": self.reasoning_effort,
             "structured_output": self.structured_output,
+            "usage_limit_min_wait": self.usage_limit_min_wait,
+            "usage_limit_probe": self.usage_limit_probe,
         }
         self.update_model_params(shared_config)
 

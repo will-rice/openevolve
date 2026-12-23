@@ -46,6 +46,10 @@ Notes:
   that it must wait for (files under its directory, each done when the file with
   that suffix is beside it): the turn's deadline waits while any is pending, and a
   reply sent while one runs starts a new turn of the thread, until all have answered.
+- A turn that meets the account's usage limit (the `error` notification's
+  `codexErrorInfo` "usageLimitExceeded") raises UsageLimitError at once, with the reset
+  codex's message names (None when it names none), never retried: another turn only
+  meets the same limit. A missing login raises ProviderOutage.
 - The stdio transport is unsupported on Windows; the backend expects a POSIX
   shell there.
 """
@@ -56,17 +60,19 @@ import json
 import logging
 import os
 import queue
+import re
 import subprocess
 import tempfile
 import threading
 import time
 from collections import deque
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Type, TypeVar
 
 from pydantic import BaseModel
 
-from openevolve.llm.base import LLMInterface
+from openevolve.llm.base import LLMInterface, ProviderOutage, UsageLimitError
 
 ReplyT = TypeVar("ReplyT", bound=BaseModel)
 
@@ -99,25 +105,41 @@ SANDBOX_POLICIES = {
 
 _CLIENT_INFO = {"name": "openevolve", "title": "OpenEvolve", "version": "1.0.0"}
 
+# TurnError.codexErrorInfo of a turn that met the account's usage limit: codex maps its
+# UsageLimitReached, QuotaExceeded and UsageNotIncluded errors to it
+# (codex-rs/protocol/src/error.rs:601-603, rust-v0.172.0)
+USAGE_LIMIT_EXCEEDED = "usageLimitExceeded"
+
+# The reset in a usage-limit message, which codex writes in the host's local time to the
+# minute: "%-I:%M %p" when it falls today, "%b %-d{suffix}, %Y %-I:%M %p" otherwise, after
+# "Try again at" or "or try again at" (format_retry_timestamp and retry_suffix*,
+# error.rs:989-1018). Groups: month, day and year (absent today), and the clock
+USAGE_LIMIT_RESET = re.compile(
+    r"[Tt]ry again at (?:([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}:\d{2} [AP]M)\.$"
+)
+
 # The content type of an earlier turn's text in a Responses API message item, per role
 # (MessageResponseItem and ContentItem in `codex app-server generate-json-schema`,
 # codex-cli 0.172.0: InputTextContentItem "input_text", OutputTextContentItem "output_text")
 _HISTORY_CONTENT_TYPES = {"user": "input_text", "assistant": "output_text"}
 
 
-class CodexAuthError(RuntimeError):
+# What CodexAuthError tells the user to do
+LOGIN_HINT = (
+    "Run `codex login` (browser flow) or `codex login --device-code` "
+    "to authenticate with your ChatGPT account first."
+)
+
+
+class CodexAuthError(ProviderOutage):
     """Raised when the Codex app-server reports no usable ChatGPT login.
 
     The Codex app-server owns the ChatGPT browser/device-code login and
     refreshes tokens itself; OpenEvolve never reads or writes the CLI's token
-    files, so the only remedy is to log in via the Codex CLI first.
+    files, so the only remedy is to log in via the Codex CLI first. Its message
+    is whole (it ends with LOGIN_HINT), so it is the same after the worker process
+    that raised it pickles it for the controller.
     """
-
-    def __init__(self, message: str):
-        super().__init__(
-            f"{message} Run `codex login` (browser flow) or `codex login --device-code` "
-            "to authenticate with your ChatGPT account first."
-        )
 
 
 def _cfg_value(model_cfg: Any, attr: str, default: Any) -> Any:
@@ -399,6 +421,9 @@ class CodexAppServerLLM(LLMInterface):
                 # Retrying cannot help until the user logs in; fail immediately.
                 logger.error(f"Codex app-server authentication error (not retried): {e}")
                 raise
+            except (UsageLimitError, ProviderOutage):
+                # Another turn meets the same limit or outage; the caller acts on it
+                raise
             except asyncio.TimeoutError:
                 if attempt < retries:
                     logger.warning(
@@ -526,14 +551,16 @@ class CodexAppServerLLM(LLMInterface):
         # `requiresOpenaiAuth` is also true for a signed-in ChatGPT account, so
         # rely on the account type alone.
         if result.get("account") is None:
-            raise CodexAuthError("Codex app-server reports the account is not authenticated.")
+            raise CodexAuthError(
+                f"Codex app-server reports the account is not authenticated. {LOGIN_HINT}"
+            )
         account = result.get("account") or {}
         if account.get("type") != "chatgpt":
             raise CodexAuthError(
                 "Codex app-server is not signed in with a ChatGPT account "
                 f"(found auth type '{account.get('type')}'). The codex_app_server "
                 "provider bills a ChatGPT subscription; to use an API key instead, "
-                "keep the default OpenAI provider."
+                f"keep the default OpenAI provider. {LOGIN_HINT}"
             )
 
     def _collect_response(
@@ -572,6 +599,10 @@ class CodexAppServerLLM(LLMInterface):
                     raise RuntimeError(f"codex app-server turn did not complete: {status}")
                 break
             elif method == "error":
+                # ErrorNotification: a TurnError and whether codex retries the turn itself
+                error = params["error"]
+                if error.get("codexErrorInfo") == USAGE_LIMIT_EXCEEDED:
+                    raise usage_limit_error(error["message"], datetime.now())
                 raise RuntimeError(f"codex app-server reported an error: {params}")
         if not text or not text.strip():
             raise RuntimeError(
@@ -590,6 +621,30 @@ class CodexAppServerLLM(LLMInterface):
             cwd=cwd,
         )
         return _AppServerSession(proc)
+
+
+def usage_limit_error(message: str, now: datetime) -> UsageLimitError:
+    """The UsageLimitError of codex's usage-limit `message`, read at local time `now`
+    (naive): reset a minute after the time it names, since codex cuts the reset to the
+    minute (USAGE_LIMIT_RESET), or None when it names none ("Try again later.", or a
+    workspace out of credits, error.rs:900-925, 989-996)
+    """
+    match = USAGE_LIMIT_RESET.search(message)
+    if match is None:
+        return UsageLimitError(message, None)
+    month, day, year, clock = match.groups()
+    time_of_day = datetime.strptime(clock, "%I:%M %p").time()
+    if month is None:
+        named = datetime.combine(now.date(), time_of_day)
+        # Codex wrote it before midnight for a reset later that day, and it is read
+        # after: that day was yesterday
+        if named - now > timedelta(hours=23):
+            named -= timedelta(days=1)
+    else:
+        date = datetime.strptime(f"{month} {day} {year}", "%b %d %Y").date()
+        named = datetime.combine(date, time_of_day)
+    # A naive time is the host's local time to astimezone
+    return UsageLimitError(message, named.astimezone() + timedelta(minutes=1))
 
 
 def init_codex_app_server_client(model_cfg):

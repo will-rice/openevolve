@@ -203,6 +203,8 @@ class _StructuredWorkerTestBase(_WorkerTestBase):
         llm.last_usage = USAGE
         llm.last_model = MODEL
         llm.sample_index.return_value = 1
+        # The iteration runs in the mode it drew: no model is at its usage limit
+        llm.wait_for.side_effect = lambda kinds: kinds[0]
         llm.models_cfg = [
             LLMModelConfig(name="text-model"),
             LLMModelConfig(name=MODEL, structured_output=True, turn_program=turn_program),
@@ -250,6 +252,8 @@ class TestStructuredOutputWorker(_StructuredWorkerTestBase):
         llm.generate_with_context = AsyncMock(return_value=self.llm_response)
         llm.last_usage = USAGE
         llm.sample_index.return_value = 0
+        # The iteration runs in the mode it drew: no model is at its usage limit
+        llm.wait_for.side_effect = lambda kinds: kinds[0]
         llm.models_cfg = [LLMModelConfig(name="text-model")]
         with patch.multiple(
             process_parallel_module,

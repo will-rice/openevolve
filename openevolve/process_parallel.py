@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from openevolve.config import Config
 from openevolve.database import Program, ProgramDatabase
+from openevolve.llm.base import ProviderOutage, UsageLimitError
 from openevolve.llm.ensemble import add_usage, take_usage
 from openevolve.selection import IslandSelectionContext, IslandSelector, IslandState
 from openevolve.utils.format_utils import format_metrics_safe
@@ -346,16 +347,38 @@ def _lazy_init_worker_components():
 def _run_iteration_worker(
     iteration: int, db_snapshot: Dict[str, Any], parent_id: str, inspiration_ids: List[str]
 ) -> SerializableResult:
-    """Run a single iteration in a worker process"""
+    """Run a single iteration in a worker process.
+
+    The iteration runs in the mode drawn for it, or in the other mode while every model
+    of the drawn one is at its usage limit, when the run draws both modes; while no
+    model of either is free, it waits (LLMEnsemble.wait_for). A request that meets a
+    usage limit starts the iteration over, drawn again among the free models.
+    """
     try:
         evolution_mode = _choose_evolution_mode(_worker_config, iteration)
+        _lazy_init_worker_components()
     except Exception as e:
         logger.exception(f"Error choosing evolution mode in worker iteration {iteration}")
         return SerializableResult(error=str(e), iteration=iteration)
-    result = _run_iteration(iteration, db_snapshot, parent_id, inspiration_ids, evolution_mode)
-    # Recorded on failures too, so parse/compile failure rates can be compared per mode
-    result.evolution_mode = evolution_mode
-    return result
+    modes = [evolution_mode]
+    if _worker_config.diff_based_evolution and 0 < _worker_config.full_rewrite_probability < 1:
+        modes.append(
+            EVOLUTION_MODE_DIFF
+            if evolution_mode == EVOLUTION_MODE_FULL_REWRITE
+            else EVOLUTION_MODE_FULL_REWRITE
+        )
+    while True:
+        try:
+            mode = _worker_llm_ensemble.wait_for(modes)
+        except ValueError as e:
+            return SerializableResult(error=str(e), iteration=iteration, evolution_mode=modes[0])
+        try:
+            result = _run_iteration(iteration, db_snapshot, parent_id, inspiration_ids, mode)
+        except UsageLimitError:
+            continue
+        # Recorded on failures too, so parse/compile failure rates can be compared per mode
+        result.evolution_mode = mode
+        return result
 
 
 def _run_iteration(
@@ -585,6 +608,9 @@ def _run_iteration(
                         add_usage(token_usage, dict(usage, calls=1)),
                         finish_reason=usage.get("finish_reason"),
                     )
+            except (UsageLimitError, ProviderOutage):
+                # _run_iteration_worker starts the iteration over, or the controller stops
+                raise
             except Exception as e:
                 logger.error(f"LLM generation failed: {e}")
                 return _reject(error=f"LLM generation failed: {str(e)}")
@@ -866,6 +892,9 @@ def _run_iteration(
             ),
         )
 
+    except (UsageLimitError, ProviderOutage):
+        # _run_iteration_worker starts the iteration over, or the controller stops the run
+        raise
     except Exception as e:
         logger.exception(f"Error in worker iteration {iteration}")
         return SerializableResult(error=str(e), iteration=iteration)
@@ -1519,6 +1548,12 @@ class ProcessParallelController:
                     logger.error(
                         f"Error processing result from iteration {completed_iteration}: {e}"
                     )
+            except ProviderOutage as e:
+                logger.error(
+                    f"🛑 Iteration {completed_iteration}: {e} The run stops: every iteration "
+                    f"would fail the same way until a person acts."
+                )
+                raise
             except FutureTimeoutError as e:
                 if getattr(e, "_openevolve_strategy_error", False):
                     raise
