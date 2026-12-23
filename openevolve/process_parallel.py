@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from openevolve.config import Config
 from openevolve.database import Program, ProgramDatabase
+from openevolve.llm.base import ProviderOutage, UsageLimitError
 from openevolve.llm.ensemble import add_usage, take_usage
 from openevolve.selection import IslandSelectionContext, IslandSelector, IslandState
 from openevolve.utils.format_utils import format_metrics_safe
@@ -585,6 +586,14 @@ def _run_iteration(
                         add_usage(token_usage, dict(usage, calls=1)),
                         finish_reason=usage.get("finish_reason"),
                     )
+            except UsageLimitError:
+                # The ensemble keeps the model's reset: the iteration starts over on a model
+                # of its kind that is not at its limit, or waits for the first reset
+                return _run_iteration(
+                    iteration, db_snapshot, parent_id, inspiration_ids, evolution_mode
+                )
+            except ProviderOutage:
+                raise
             except Exception as e:
                 logger.error(f"LLM generation failed: {e}")
                 return _reject(error=f"LLM generation failed: {str(e)}")
@@ -866,6 +875,9 @@ def _run_iteration(
             ),
         )
 
+    except ProviderOutage:
+        # Every iteration would fail the same way: the controller stops the run
+        raise
     except Exception as e:
         logger.exception(f"Error in worker iteration {iteration}")
         return SerializableResult(error=str(e), iteration=iteration)
@@ -1519,6 +1531,12 @@ class ProcessParallelController:
                     logger.error(
                         f"Error processing result from iteration {completed_iteration}: {e}"
                     )
+            except ProviderOutage as e:
+                logger.error(
+                    f"🛑 Iteration {completed_iteration}: {e} The run stops: every iteration "
+                    f"would fail the same way until a person acts."
+                )
+                raise
             except FutureTimeoutError as e:
                 if getattr(e, "_openevolve_strategy_error", False):
                     raise

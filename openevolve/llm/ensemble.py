@@ -7,15 +7,19 @@ import hashlib
 import logging
 import math
 import random
-from typing import Any, Dict, List, Optional, Tuple, Type
+import time
+from datetime import datetime, timezone
+from typing import Any, Awaitable, Dict, List, Optional, Tuple, Type, TypeVar
 
 from openevolve.config import LLMModelConfig
-from openevolve.llm.base import LLMInterface
+from openevolve.llm.base import LLMInterface, UsageLimitError
 from openevolve.llm.openai import OpenAILLM, ReplyT
 
 logger = logging.getLogger(__name__)
 
 _USAGE_COUNTS = ("prompt_tokens", "completion_tokens", "total_tokens")
+
+ResultT = TypeVar("ResultT")
 
 
 def add_usage(usage: Optional[Dict[str, Any]], extra: Any) -> Optional[Dict[str, Any]]:
@@ -142,12 +146,16 @@ class LLMEnsemble:
         self.last_model: Optional[str] = None
         # Set by reseed(); gives each iteration's requests their own seed
         self._iteration: Optional[int] = None
+        # When each model that met its usage limit can serve again, by index (UsageLimitError)
+        self.resets_at: Dict[int, datetime] = {}
 
     async def generate(self, prompt: str, **kwargs) -> str:
         """Generate text using a randomly selected model based on weights"""
         index = self.sample_index()
         model = self.models[index]
-        res = await model.generate(prompt, **self._request_kwargs(index, kwargs))
+        res = await self._serve(
+            index, model.generate(prompt, **self._request_kwargs(index, kwargs))
+        )
         self._record_usage(model)
         return res
 
@@ -162,8 +170,11 @@ class LLMEnsemble:
         at `model_index` (from sample_index()) or, when None, one sampled now"""
         index = self.sample_index() if model_index is None else model_index
         model = self.models[index]
-        res = await model.generate_with_context(
-            system_message, messages, **self._request_kwargs(index, kwargs)
+        res = await self._serve(
+            index,
+            model.generate_with_context(
+                system_message, messages, **self._request_kwargs(index, kwargs)
+            ),
         )
         self._record_usage(model)
         return res
@@ -180,11 +191,28 @@ class LLMEnsemble:
         model's structured output (llm.structured_output)"""
         index = self.sample_index() if model_index is None else model_index
         model = self.models[index]
-        res = await model.generate_structured_with_context(
-            system_message, messages, output_type, **self._request_kwargs(index, kwargs)
+        res = await self._serve(
+            index,
+            model.generate_structured_with_context(
+                system_message, messages, output_type, **self._request_kwargs(index, kwargs)
+            ),
         )
         self._record_usage(model)
         return res
+
+    async def _serve(self, index: int, request: Awaitable[ResultT]) -> ResultT:
+        """`request`'s result; on the usage limit of the model at `index`, keep its reset,
+        so sample_index() draws other models until then, and raise"""
+        try:
+            return await request
+        except UsageLimitError as error:
+            self.resets_at[index] = error.resets_at
+            logger.warning(
+                f"{self.models_cfg[index].name} is at its usage limit until "
+                f"{error.resets_at.isoformat()}: its requests go to another model of their "
+                f"kind meanwhile, or wait for the reset ({error})"
+            )
+            raise
 
     def _record_usage(self, model: LLMInterface) -> None:
         """Keep the usage `model` reported for the call it just answered, and the program
@@ -221,17 +249,31 @@ class LLMEnsemble:
 
     def sample_index(self, iteration: Optional[str] = None) -> int:
         """Index of a model sampled from the ensemble based on weights; given the kind of
-        `iteration` ("diff" or "full_rewrite"), among the models that serve it
+        `iteration` ("diff" or "full_rewrite"), among the models that serve it. A model at
+        its usage limit (resets_at) is not drawn before its reset; while every model that
+        serves `iteration` is at its limit, this blocks until the first reset
 
         Raises:
             ValueError: No model with a positive weight serves `iteration`
         """
-        weights = [
+        serving = [
             weight if iteration is None or model.iterations in (None, iteration) else 0.0
             for model, weight in zip(self.models_cfg, self.weights)
         ]
-        if sum(weights) <= 0:
+        if sum(serving) <= 0:
             raise ValueError(f"No model with a positive weight serves {iteration} iterations")
+        while True:
+            now = datetime.now(timezone.utc)
+            limited = {i for i, reset in self.resets_at.items() if reset > now}
+            weights = [0.0 if i in limited else weight for i, weight in enumerate(serving)]
+            if sum(weights) > 0:
+                break
+            reset = min(self.resets_at[i] for i, weight in enumerate(serving) if weight > 0)
+            logger.warning(
+                f"Every model that serves {iteration} iterations is at its usage limit: "
+                f"the iteration waits for the first reset, {reset.isoformat()}"
+            )
+            time.sleep((reset - now).total_seconds())
         index = self.random_state.choices(range(len(self.models)), weights=weights, k=1)[0]
         self.last_model = self.models_cfg[index].name
         logger.info(f"Sampled model: {self.last_model}")

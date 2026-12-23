@@ -136,6 +136,8 @@ llm:
 
 Each call speaks newline-delimited JSON-RPC to a short-lived `codex app-server` process over stdio (unsupported on Windows). Threads run non-interactive: tool approvals are `never` and the sandbox is read-only, so responses are generated without mutating your workspace.
 
+A turn that meets the subscription's usage limit is not retried. Until the reset codex's message names, the ensemble draws other models that serve the iteration's kind, and an iteration that no other model serves waits for the reset instead of failing. A missing login, or a usage limit whose message names no reset, stops the run with the error: every later iteration would fail the same way.
+
 ## Cost Estimation
 
 **Cost depends on your LLM provider and iterations:**

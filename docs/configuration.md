@@ -152,6 +152,9 @@ llm:
 
 Each iteration draws its model by weight among those that serve its kind; a model without
 `iterations` serves both. An iteration whose kind no model serves is refused.
+A model at its usage limit (a codex app-server model, docs/llm-providers.md) is not drawn
+before its reset; while every model of the kind is at its limit, the iteration waits for the
+first reset.
 
 A model can also name its own user template, a template in `prompt.template_dir`, used in
 place of the one its iteration's kind selects; for example, for a model without the tools

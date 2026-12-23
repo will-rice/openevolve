@@ -1,0 +1,272 @@
+"""A codex model at its usage limit, or logged out, against a real process.
+
+Each test's model runs tests/fake_codex_app_server.py as its `codex app-server`, which
+replays responses recorded from codex-cli 0.172.0's app-server: the ErrorNotification
+and failed turn/completed of a turn that met the usage limit (the error as the loop's
+log quoted it on 2026-12-19 and 2026-11-24), and account/read's result without a login
+(a real app-server started with an empty CODEX_HOME, 2026-12-23). The run tests start
+`openevolve-run` itself, workers and all.
+"""
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from openevolve.config import LLMModelConfig
+from openevolve.llm.base import ProviderOutage, UsageLimitError
+from openevolve.llm.codex_app_server import CodexAppServerLLM
+
+FAKE = Path(__file__).parent / "fake_codex_app_server.py"
+REPO_ROOT = Path(__file__).parent.parent
+
+# account/read's results: the recorded turn's login (pro plan), and no login
+LOGGED_IN = {
+    "account": {"type": "chatgpt", "email": "user@example.com", "planType": "pro"},
+    "requiresOpenaiAuth": True,
+}
+LOGGED_OUT = {
+    "account": None,
+    "userId": None,
+    "requiresOpenaiAuth": True,
+    "workspaceRouting": None,
+}
+# The usage-limit messages as codex sent them: a reset on another day, and one on the
+# same day (codex-rs/protocol/src/error.rs:1007-1018, rust-v0.172.0)
+LIMIT_ANOTHER_DAY = (
+    "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase "
+    "more credits or try again at Dec 21st, 2026 11:34 PM."
+)
+LIMIT_SAME_DAY = (
+    "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit "
+    "https://chatgpt.com/settings/usage to purchase more credits or try again at 7:27 AM."
+)
+# A usage limit codex knows no reset for (error.rs:989-996)
+LIMIT_NO_RESET = "You’ve hit your usage limit. Try again later."
+REWRITE = "```python\n# EVOLVE-BLOCK-START\ndef f():\n    return 1\n# EVOLVE-BLOCK-END\n```"
+SEED = "# EVOLVE-BLOCK-START\ndef f():\n    return 0\n# EVOLVE-BLOCK-END\n"
+EVALUATOR = "def evaluate(program_path):\n    return {'combined_score': 0.5}\n"
+
+
+def limit_turn(message):
+    """The notifications of a turn that met the usage limit with `message`"""
+    error = {
+        "message": message,
+        "codexErrorInfo": "usageLimitExceeded",
+        "additionalDetails": None,
+        "misalignment": None,
+    }
+    thread, turn = "01a2903c-06fa-7401-a163-d6bf0ddc35b3", "01a2903c-0706-77d3-b093-3cd74f0cb595"
+    return [
+        {
+            "method": "error",
+            "params": {"error": error, "willRetry": False, "threadId": thread, "turnId": turn},
+        },
+        {
+            "method": "turn/completed",
+            "params": {
+                "threadId": thread,
+                "turn": {"id": turn, "items": [], "status": "failed", "error": error},
+            },
+        },
+    ]
+
+
+def reply_turn(text):
+    """The notifications of a turn that replied `text`"""
+    return [
+        {"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": text}}},
+        {"method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}},
+    ]
+
+
+def codex(directory, name, account, turns):
+    """A codex_bin that runs the stand-in with `account` and `turns`, and its turn log"""
+    script = directory / f"{name}.json"
+    script.write_text(json.dumps({"account": account, "turns": turns}))
+    log = directory / f"{name}.turns"
+    wrapper = directory / name
+    wrapper.write_text(f'#!/bin/sh\nexec {sys.executable} {FAKE} {script} {log} "$@"\n')
+    wrapper.chmod(0o755)
+    return wrapper, log
+
+
+def turns(log):
+    """When each turn the stand-in served started"""
+    if not log.exists():
+        return []
+    return [json.loads(line)["started"] for line in log.read_text().splitlines()]
+
+
+def reset_message(at):
+    """LIMIT_SAME_DAY, or LIMIT_ANOTHER_DAY, with its reset at local time `at`"""
+    clock = at.strftime("%I:%M %p").lstrip("0")
+    if at.date() == datetime.now().date():
+        return LIMIT_SAME_DAY.replace("7:27 AM", clock)
+    suffix = {1: "st", 2: "nd", 3: "rd"}.get(at.day % 10 if at.day not in (11, 12, 13) else 0, "th")
+    return LIMIT_ANOTHER_DAY.replace(
+        "Dec 21st, 2026 11:34 PM", f"{at:%b} {at.day}{suffix}, {at:%Y} {clock}"
+    )
+
+
+def generate(codex_bin, retries=1):
+    """One call of a codex model that retries `retries` times"""
+    llm = CodexAppServerLLM(
+        LLMModelConfig(
+            name="gpt-6.2-sol", codex_bin=str(codex_bin), retries=retries, retry_delay=0, timeout=30
+        )
+    )
+    return asyncio.run(llm.generate("p"))
+
+
+def test_a_usage_limit_raises_its_reset_after_one_turn(tmp_path):
+    """Retrying meets the same limit: one turn, then the reset, a minute after the
+    message's, which codex cuts to the minute"""
+    codex_bin, log = codex(tmp_path, "codex", LOGGED_IN, [limit_turn(LIMIT_ANOTHER_DAY)])
+
+    with pytest.raises(UsageLimitError) as raised:
+        generate(codex_bin)
+
+    assert len(turns(log)) == 1
+    assert raised.value.resets_at == datetime(2026, 12, 21, 23, 35).astimezone()
+    assert str(raised.value) == LIMIT_ANOTHER_DAY
+
+
+def test_a_usage_limit_on_the_same_day_resets_today(tmp_path):
+    codex_bin, _ = codex(tmp_path, "codex", LOGGED_IN, [limit_turn(LIMIT_SAME_DAY)])
+
+    with pytest.raises(UsageLimitError) as raised:
+        generate(codex_bin)
+
+    today = datetime.now().date()
+    assert (
+        raised.value.resets_at == datetime(today.year, today.month, today.day, 7, 28).astimezone()
+    )
+
+
+def test_a_usage_limit_without_a_reset_is_an_outage(tmp_path):
+    """Nothing can wait for a reset codex does not know"""
+    codex_bin, log = codex(tmp_path, "codex", LOGGED_IN, [limit_turn(LIMIT_NO_RESET)])
+
+    with pytest.raises(ProviderOutage, match="Try again later"):
+        generate(codex_bin)
+
+    assert len(turns(log)) == 1
+
+
+def test_no_login_is_an_outage_before_any_turn(tmp_path):
+    codex_bin, log = codex(tmp_path, "codex", LOGGED_OUT, [reply_turn("unused")])
+
+    with pytest.raises(ProviderOutage, match="not authenticated"):
+        generate(codex_bin)
+
+    assert turns(log) == []
+
+
+def run(directory, models, iterations):
+    """Run `openevolve-run` on rewrites alone with `models`; its exit, stdout and log"""
+    (directory / "seed.py").write_text(SEED)
+    (directory / "evaluator.py").write_text(EVALUATOR)
+    config = {
+        "random_seed": 42,
+        "full_rewrite_probability": 1.0,
+        "database": {"num_islands": 1},
+        "evaluator": {"parallel_evaluations": 1, "timeout": 60, "cascade_evaluation": False},
+        "llm": {"retries": 1, "retry_delay": 0, "timeout": 30, "models": models},
+    }
+    (directory / "config.yaml").write_text(json.dumps(config))
+    output = directory / "out"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "openevolve.cli",
+            str(directory / "seed.py"),
+            str(directory / "evaluator.py"),
+            "--config",
+            str(directory / "config.yaml"),
+            "--iterations",
+            str(iterations),
+            "--output",
+            str(output),
+        ],
+        cwd=REPO_ROOT,
+        env=dict(os.environ, OPENAI_API_KEY="unused"),
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    log = "".join(path.read_text() for path in (output / "logs").glob("*.log"))
+    return result, log
+
+
+def rewrite_model(name, codex_bin, weight=1.0):
+    return {
+        "name": name,
+        "provider": "codex_app_server",
+        "codex_bin": str(codex_bin),
+        "iterations": "full_rewrite",
+        "weight": weight,
+    }
+
+
+def test_a_rewrite_no_other_model_serves_waits_for_the_reset(tmp_path):
+    """The only rewrite model is at its limit until the end of this minute: the
+    iteration waits for it, then runs on it, and does not fail"""
+    now = datetime.now().astimezone()
+    codex_bin, log = codex(
+        tmp_path, "codex", LOGGED_IN, [limit_turn(reset_message(now)), reply_turn(REWRITE)]
+    )
+
+    result, run_log = run(tmp_path, [rewrite_model("gpt-6.2-sol", codex_bin)], iterations=1)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Iteration 1 error" not in run_log
+    started = turns(log)
+    assert len(started) == 2
+    reset = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    assert started[1] >= reset.timestamp()
+
+
+def test_rewrites_go_to_another_model_until_the_reset(tmp_path):
+    """The model at its limit is drawn first, then not again before its reset"""
+    tomorrow = datetime.now().astimezone() + timedelta(days=1)
+    limited, limited_log = codex(
+        tmp_path, "limited", LOGGED_IN, [limit_turn(reset_message(tomorrow))]
+    )
+    # A rewrite of its own each turn, so none is the parent it rewrites
+    rewrites = [reply_turn(REWRITE.replace("return 1", f"return {n}")) for n in (1, 2, 3)]
+    other, other_log = codex(tmp_path, "other", LOGGED_IN, rewrites)
+    models = [
+        rewrite_model("gpt-6.2-sol", limited, weight=1000.0),
+        rewrite_model("gpt-6.1-sol", other, weight=1.0),
+    ]
+
+    result, run_log = run(tmp_path, models, iterations=3)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert " error" not in "\n".join(
+        line for line in run_log.splitlines() if "Iteration " in line
+    ), run_log
+    assert len(turns(limited_log)) == 1
+    assert len(turns(other_log)) == 3
+
+
+def test_no_login_stops_the_run_once_and_loudly(tmp_path):
+    codex_bin, log = codex(tmp_path, "codex", LOGGED_OUT, [reply_turn(REWRITE)])
+    start = time.monotonic()
+
+    result, run_log = run(tmp_path, [rewrite_model("gpt-6.2-sol", codex_bin)], iterations=20)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Evolution complete!" not in result.stdout
+    assert run_log.count("not authenticated") >= 1
+    assert "Iteration 2 " not in run_log
+    assert turns(log) == []
+    assert time.monotonic() - start < 120
