@@ -8,7 +8,7 @@ import logging
 import math
 import random
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Dict, List, Optional, Tuple, Type, TypeVar
 
 from openevolve.config import LLMModelConfig
@@ -146,8 +146,9 @@ class LLMEnsemble:
         self.last_model: Optional[str] = None
         # Set by reseed(); gives each iteration's requests their own seed
         self._iteration: Optional[int] = None
-        # When each model that met its usage limit can serve again, by index (UsageLimitError)
-        self.resets_at: Dict[int, datetime] = {}
+        # When each model that met its usage limit may be drawn again, by index: its reset,
+        # within its usage_limit_min_wait and usage_limit_probe (UsageLimitError)
+        self.limited_until: Dict[int, datetime] = {}
 
     async def generate(self, prompt: str, **kwargs) -> str:
         """Generate text using a randomly selected model based on weights"""
@@ -201,18 +202,67 @@ class LLMEnsemble:
         return res
 
     async def _serve(self, index: int, request: Awaitable[ResultT]) -> ResultT:
-        """`request`'s result; on the usage limit of the model at `index`, keep its reset,
-        so sample_index() draws other models until then, and raise"""
+        """`request`'s result; on the usage limit of the model at `index`, keep when it
+        may be drawn again (limited_until), and raise"""
         try:
             return await request
         except UsageLimitError as error:
-            self.resets_at[index] = error.resets_at
+            config = self.models_cfg[index]
+            now = datetime.now(timezone.utc)
+            earliest = now + timedelta(seconds=config.usage_limit_min_wait)
+            probe = now + timedelta(seconds=config.usage_limit_probe)
+            reset = probe if error.resets_at is None else error.resets_at
+            self.limited_until[index] = min(max(reset, earliest), probe)
             logger.warning(
-                f"{self.models_cfg[index].name} is at its usage limit until "
-                f"{error.resets_at.isoformat()}: its requests go to another model of their "
-                f"kind meanwhile, or wait for the reset ({error})"
+                f"{config.name} is at its usage limit (reset "
+                f"{'unnamed' if error.resets_at is None else error.resets_at.isoformat()}): "
+                f"not drawn until {self.limited_until[index].isoformat()}, when one request "
+                f"probes it ({error})"
             )
             raise
+
+    def _free(self, iteration: Optional[str]) -> List[float]:
+        """Each model's weight if it serves `iteration` (any kind when None) and is not at
+        its usage limit now, else 0"""
+        now = datetime.now(timezone.utc)
+        return [
+            (
+                weight
+                if (iteration is None or model.iterations in (None, iteration))
+                and self.limited_until.get(index, now) <= now
+                else 0.0
+            )
+            for index, (model, weight) in enumerate(zip(self.models_cfg, self.weights))
+        ]
+
+    def wait_for(self, kinds: List[str]) -> str:
+        """The first of `kinds` a model not at its usage limit serves; while none does,
+        block until the next model of those kinds may be drawn again. The first kind is
+        the one asked for, the rest its substitutes while its models are at their limit
+
+        Raises:
+            ValueError: No model with a positive weight serves `kinds[0]`
+        """
+        serving = {
+            index
+            for index, (model, weight) in enumerate(zip(self.models_cfg, self.weights))
+            if weight > 0 and any(model.iterations in (None, kind) for kind in kinds)
+        }
+        if not any(
+            weight > 0 and model.iterations in (None, kinds[0])
+            for model, weight in zip(self.models_cfg, self.weights)
+        ):
+            raise ValueError(f"No model with a positive weight serves {kinds[0]} iterations")
+        while True:
+            for kind in kinds:
+                if sum(self._free(kind)) > 0:
+                    return kind
+            until = min(self.limited_until[index] for index in serving)
+            logger.warning(
+                f"Every model that serves {' or '.join(kinds)} iterations is at its usage "
+                f"limit: the iteration waits until {until.isoformat()}"
+            )
+            time.sleep(max(0.0, (until - datetime.now(timezone.utc)).total_seconds()))
 
     def _record_usage(self, model: LLMInterface) -> None:
         """Keep the usage `model` reported for the call it just answered, and the program
@@ -249,31 +299,16 @@ class LLMEnsemble:
 
     def sample_index(self, iteration: Optional[str] = None) -> int:
         """Index of a model sampled from the ensemble based on weights; given the kind of
-        `iteration` ("diff" or "full_rewrite"), among the models that serve it. A model at
-        its usage limit (resets_at) is not drawn before its reset; while every model that
-        serves `iteration` is at its limit, this blocks until the first reset
+        `iteration` ("diff" or "full_rewrite"), among the models that serve it and are not
+        at their usage limit (limited_until; wait_for() waits for one)
 
         Raises:
-            ValueError: No model with a positive weight serves `iteration`
+            ValueError: No model with a positive weight serves `iteration`, or every one
+                is at its usage limit
         """
-        serving = [
-            weight if iteration is None or model.iterations in (None, iteration) else 0.0
-            for model, weight in zip(self.models_cfg, self.weights)
-        ]
-        if sum(serving) <= 0:
-            raise ValueError(f"No model with a positive weight serves {iteration} iterations")
-        while True:
-            now = datetime.now(timezone.utc)
-            limited = {i for i, reset in self.resets_at.items() if reset > now}
-            weights = [0.0 if i in limited else weight for i, weight in enumerate(serving)]
-            if sum(weights) > 0:
-                break
-            reset = min(self.resets_at[i] for i, weight in enumerate(serving) if weight > 0)
-            logger.warning(
-                f"Every model that serves {iteration} iterations is at its usage limit: "
-                f"the iteration waits for the first reset, {reset.isoformat()}"
-            )
-            time.sleep((reset - now).total_seconds())
+        weights = self._free(iteration)
+        if sum(weights) <= 0:
+            raise ValueError(f"No model with a positive weight serves {iteration} iterations now")
         index = self.random_state.choices(range(len(self.models)), weights=weights, k=1)[0]
         self.last_model = self.models_cfg[index].name
         logger.info(f"Sampled model: {self.last_model}")

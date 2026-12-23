@@ -25,16 +25,20 @@ class LLMInterface(ABC):
 
 class UsageLimitError(RuntimeError):
     """A model's account is at its usage limit: no request it serves can succeed before
-    `resets_at`. The ensemble sends that model's requests to another model of the same
-    kind until then, or holds them for the reset when none serves it (LLMEnsemble)
+    `resets_at`. The ensemble draws other models until then (LLMEnsemble)
 
     Attributes:
-        resets_at: When the limit resets (timezone-aware)
+        resets_at: When the provider says the limit resets (timezone-aware), or None
+            when it names no reset
     """
 
-    def __init__(self, message: str, resets_at: datetime):
-        super().__init__(message)
+    def __init__(self, message: str, resets_at: Optional[datetime]):
+        # Both in args, so the error pickles back whole
+        super().__init__(message, resets_at)
         self.resets_at = resets_at
+
+    def __str__(self) -> str:
+        return self.args[0]
 
 
 class ProviderOutage(RuntimeError):

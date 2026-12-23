@@ -48,8 +48,8 @@ Notes:
   reply sent while one runs starts a new turn of the thread, until all have answered.
 - A turn that meets the account's usage limit (the `error` notification's
   `codexErrorInfo` "usageLimitExceeded") raises UsageLimitError at once, with the reset
-  codex's message names, never retried: another turn only meets the same limit. A
-  limit whose message names no reset, and a missing login, raise ProviderOutage.
+  codex's message names (None when it names none), never retried: another turn only
+  meets the same limit. A missing login raises ProviderOutage.
 - The stdio transport is unsupported on Windows; the backend expects a POSIX
   shell there.
 """
@@ -602,7 +602,7 @@ class CodexAppServerLLM(LLMInterface):
                 # ErrorNotification: a TurnError and whether codex retries the turn itself
                 error = params["error"]
                 if error.get("codexErrorInfo") == USAGE_LIMIT_EXCEEDED:
-                    raise usage_limit_error(error["message"])
+                    raise usage_limit_error(error["message"], datetime.now())
                 raise RuntimeError(f"codex app-server reported an error: {params}")
         if not text or not text.strip():
             raise RuntimeError(
@@ -623,23 +623,26 @@ class CodexAppServerLLM(LLMInterface):
         return _AppServerSession(proc)
 
 
-def usage_limit_error(message: str) -> UsageLimitError:
-    """The UsageLimitError of codex's usage-limit `message`, reset a minute after the
-    time it names, since codex cuts the reset to the minute (USAGE_LIMIT_RESET)
-
-    Raises:
-        ProviderOutage: The message names no reset ("Try again later.", or a workspace
-            out of credits), so nothing can wait for one
+def usage_limit_error(message: str, now: datetime) -> UsageLimitError:
+    """The UsageLimitError of codex's usage-limit `message`, read at local time `now`
+    (naive): reset a minute after the time it names, since codex cuts the reset to the
+    minute (USAGE_LIMIT_RESET), or None when it names none ("Try again later.", or a
+    workspace out of credits, error.rs:900-925, 989-996)
     """
     match = USAGE_LIMIT_RESET.search(message)
     if match is None:
-        raise ProviderOutage(f"codex's usage limit names no reset time: {message}")
+        return UsageLimitError(message, None)
     month, day, year, clock = match.groups()
+    time_of_day = datetime.strptime(clock, "%I:%M %p").time()
     if month is None:
-        date = datetime.now().date()
+        named = datetime.combine(now.date(), time_of_day)
+        # Codex wrote it before midnight for a reset later that day, and it is read
+        # after: that day was yesterday
+        if named - now > timedelta(hours=23):
+            named -= timedelta(days=1)
     else:
         date = datetime.strptime(f"{month} {day} {year}", "%b %d %Y").date()
-    named = datetime.combine(date, datetime.strptime(clock, "%I:%M %p").time())
+        named = datetime.combine(date, time_of_day)
     # A naive time is the host's local time to astimezone
     return UsageLimitError(message, named.astimezone() + timedelta(minutes=1))
 

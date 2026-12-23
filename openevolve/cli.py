@@ -13,6 +13,12 @@ from typing import Any, Dict, List, Optional
 
 from openevolve import EvolutionFailedError, OpenEvolve
 from openevolve.config import Config, load_config
+from openevolve.llm.base import ProviderOutage
+
+# The exit status of a run a ProviderOutage stopped (sysexits.h EX_CONFIG): a person must
+# act, such as logging in, before a restart can serve any request, so a supervisor can
+# leave it stopped (systemd's RestartPreventExitStatus=)
+PROVIDER_OUTAGE_EXIT = 78
 
 logger = logging.getLogger(__name__)
 
@@ -236,6 +242,10 @@ async def main_async() -> int:
         # Expected failure mode with an actionable message, no traceback needed
         print(f"\n{e}")
         return 1
+
+    except ProviderOutage as e:
+        print(f"\n{e}")
+        return PROVIDER_OUTAGE_EXIT
 
     except Exception as e:
         print(f"Error: {str(e)}")

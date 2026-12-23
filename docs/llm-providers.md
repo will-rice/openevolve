@@ -136,7 +136,7 @@ llm:
 
 Each call speaks newline-delimited JSON-RPC to a short-lived `codex app-server` process over stdio (unsupported on Windows). Threads run non-interactive: tool approvals are `never` and the sandbox is read-only, so responses are generated without mutating your workspace.
 
-A turn that meets the subscription's usage limit is not retried. Until the reset codex's message names, the ensemble draws other models that serve the iteration's kind, and an iteration that no other model serves waits for the reset instead of failing. A missing login, or a usage limit whose message names no reset, stops the run with the error: every later iteration would fail the same way.
+A turn that meets the subscription's usage limit is not retried. Until the reset codex's message names (at least `llm.usage_limit_min_wait`, 60 s, and at most `llm.usage_limit_probe`, 30 min, after which one request probes it, since a reset can move earlier and bought credits end a limit), the model is not drawn: its iterations go to other models of their kind, or run in the other kind (a rewrite as a diff) when the run draws both, and wait only while no model can serve either. A missing login stops the run with the error and exit status 78 (`openevolve.cli.PROVIDER_OUTAGE_EXIT`): every later iteration would fail the same way.
 
 ## Cost Estimation
 

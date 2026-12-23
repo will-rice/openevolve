@@ -347,16 +347,38 @@ def _lazy_init_worker_components():
 def _run_iteration_worker(
     iteration: int, db_snapshot: Dict[str, Any], parent_id: str, inspiration_ids: List[str]
 ) -> SerializableResult:
-    """Run a single iteration in a worker process"""
+    """Run a single iteration in a worker process.
+
+    The iteration runs in the mode drawn for it, or in the other mode while every model
+    of the drawn one is at its usage limit, when the run draws both modes; while no
+    model of either is free, it waits (LLMEnsemble.wait_for). A request that meets a
+    usage limit starts the iteration over, drawn again among the free models.
+    """
     try:
         evolution_mode = _choose_evolution_mode(_worker_config, iteration)
+        _lazy_init_worker_components()
     except Exception as e:
         logger.exception(f"Error choosing evolution mode in worker iteration {iteration}")
         return SerializableResult(error=str(e), iteration=iteration)
-    result = _run_iteration(iteration, db_snapshot, parent_id, inspiration_ids, evolution_mode)
-    # Recorded on failures too, so parse/compile failure rates can be compared per mode
-    result.evolution_mode = evolution_mode
-    return result
+    modes = [evolution_mode]
+    if _worker_config.diff_based_evolution and 0 < _worker_config.full_rewrite_probability < 1:
+        modes.append(
+            EVOLUTION_MODE_DIFF
+            if evolution_mode == EVOLUTION_MODE_FULL_REWRITE
+            else EVOLUTION_MODE_FULL_REWRITE
+        )
+    while True:
+        try:
+            mode = _worker_llm_ensemble.wait_for(modes)
+        except ValueError as e:
+            return SerializableResult(error=str(e), iteration=iteration, evolution_mode=modes[0])
+        try:
+            result = _run_iteration(iteration, db_snapshot, parent_id, inspiration_ids, mode)
+        except UsageLimitError:
+            continue
+        # Recorded on failures too, so parse/compile failure rates can be compared per mode
+        result.evolution_mode = mode
+        return result
 
 
 def _run_iteration(
@@ -586,13 +608,8 @@ def _run_iteration(
                         add_usage(token_usage, dict(usage, calls=1)),
                         finish_reason=usage.get("finish_reason"),
                     )
-            except UsageLimitError:
-                # The ensemble keeps the model's reset: the iteration starts over on a model
-                # of its kind that is not at its limit, or waits for the first reset
-                return _run_iteration(
-                    iteration, db_snapshot, parent_id, inspiration_ids, evolution_mode
-                )
-            except ProviderOutage:
+            except (UsageLimitError, ProviderOutage):
+                # _run_iteration_worker starts the iteration over, or the controller stops
                 raise
             except Exception as e:
                 logger.error(f"LLM generation failed: {e}")
@@ -875,8 +892,8 @@ def _run_iteration(
             ),
         )
 
-    except ProviderOutage:
-        # Every iteration would fail the same way: the controller stops the run
+    except (UsageLimitError, ProviderOutage):
+        # _run_iteration_worker starts the iteration over, or the controller stops the run
         raise
     except Exception as e:
         logger.exception(f"Error in worker iteration {iteration}")

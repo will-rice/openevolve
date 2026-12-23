@@ -162,6 +162,8 @@ class TestWorkerUsesChosenMode(unittest.TestCase):
         llm.generate_with_context = AsyncMock(return_value=llm_response)
         llm.last_usage = None
         llm.sample_index.return_value = 0
+        # The iteration runs in the mode it drew: no model is at its usage limit
+        llm.wait_for.side_effect = lambda kinds: kinds[0]
         llm.models_cfg = [LLMModelConfig(name="test-model")]
         with patch.multiple(
             process_parallel_module,
