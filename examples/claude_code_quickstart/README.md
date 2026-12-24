@@ -39,7 +39,7 @@ The `config.yaml` sets `provider: "claude_code"` which routes all LLM calls thro
 |-------|-------------|---------|
 | `provider` | Set to `"claude_code"` to use the CLI backend | `"openai"` |
 | `name` | Claude model name (`sonnet`, `haiku`, `opus`) | `"sonnet"` |
-| `max_budget_usd` | Per-call spending cap in USD | `1.0` |
+| `max_budget_usd` | Per-call spending cap in USD (`--max-budget-usd`) | none |
 | `timeout` | CLI timeout in seconds | `300` |
 | `retries` | Number of retry attempts on failure | `3` |
 | `retry_delay` | Seconds between retries | `5` |

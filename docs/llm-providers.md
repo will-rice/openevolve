@@ -64,12 +64,12 @@ llm:
 
 ### Claude Code CLI (No API Key)
 
-Use the [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) as the LLM backend — no API keys needed, authentication uses the CLI's OAuth session.
+Use the [Claude Code CLI](https://code.claude.com/docs/en/headless) as the LLM backend — no API keys needed, authentication uses the CLI's own login (`claude auth login`, or the `CLAUDE_CODE_OAUTH_TOKEN` that `claude setup-token` prints), so turns spend a Claude subscription's usage.
 
 ```bash
 # Install and authenticate
 npm install -g @anthropic-ai/claude-code
-claude login
+claude auth login
 ```
 
 ```yaml
@@ -79,12 +79,12 @@ llm:
   models:
     - name: "sonnet"
       weight: 0.8
-      max_tokens: 16000
       max_budget_usd: 1.0
     - name: "haiku"
       weight: 0.2
-      max_tokens: 8000
 ```
+
+Each request is one headless agent turn (`claude -p` with stream-json input and output). The system message prefixes the prompt, so Claude Code keeps its own system prompt; tools, permission mode and sandbox come from the CLI's settings files (`~/.claude/settings.json`). `reasoning_effort` (`low` to `max`) is sent as `--effort`, and `llm.structured_output` as `--json-schema`. The turn options `cwd`, `turn_directory`, `turn_program` and `turn_pending` work as for the Codex app-server below (`openevolve/llm/agent_turn.py`). A turn refused at the subscription's usage limit (a `rate_limit_event` with status `rejected`) raises the same usage-limit error as a codex turn, with the reset the event names; a missing login stops the run.
 
 See the [Claude Code quickstart example](../examples/claude_code_quickstart/) for a complete walkthrough.
 
@@ -136,7 +136,7 @@ llm:
 
 Each call speaks newline-delimited JSON-RPC to a short-lived `codex app-server` process over stdio (unsupported on Windows). Threads run non-interactive: tool approvals are `never` and the sandbox is read-only, so responses are generated without mutating your workspace.
 
-A turn that meets the subscription's usage limit is not retried. Until the reset codex's message names (at least `llm.usage_limit_min_wait`, 60 s, and at most `llm.usage_limit_probe`, 30 min, after which one request probes it, since a reset can move earlier and bought credits end a limit), the model is not drawn: its iterations go to other models of their kind, or run in the other kind (a rewrite as a diff) when the run draws both, and wait only while no model can serve either. A missing login stops the run with the error and exit status 78 (`openevolve.cli.PROVIDER_OUTAGE_EXIT`): every later iteration would fail the same way.
+With `turn_directory: true` each turn runs in a new directory under `cwd` holding its links, with `turn_program: <name>` the request's program as that file (read back as a full rewrite's program), and with `turn_pending`/`turn_pending_done` the turn waits for work it starts. A turn that meets the subscription's usage limit is not retried. Until the reset codex's message names (at least `llm.usage_limit_min_wait`, 60 s, and at most `llm.usage_limit_probe`, 30 min, after which one request probes it, since a reset can move earlier and bought credits end a limit), the model is not drawn: its iterations go to other models of their kind, or run in the other kind (a rewrite as a diff) when the run draws both, and wait only while no model can serve either. A missing login stops the run with the error and exit status 78 (`openevolve.cli.PROVIDER_OUTAGE_EXIT`): every later iteration would fail the same way.
 
 ## Cost Estimation
 

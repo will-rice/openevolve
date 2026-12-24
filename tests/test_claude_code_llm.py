@@ -1,205 +1,255 @@
-"""Tests for the Claude Code CLI LLM backend."""
+"""The Claude Code CLI backend against a real process.
+
+Each test's model runs tests/fake_claude.py as its `claude`, which replays stream-json
+events recorded from claude 2.1.354 (tests/fake_claude_events.json).
+"""
 
 import asyncio
+import json
 import sys
-import unittest
-from unittest.mock import MagicMock, patch
+from datetime import datetime, timezone
+from pathlib import Path
 
-from openevolve.llm.claude_code import ClaudeCodeLLM, init_claude_code_client
+import pytest
+from pydantic import BaseModel
+
+from openevolve.config import Config, LLMModelConfig
+from openevolve.llm.agent_turn import TURN_PENDING_PROMPT
+from openevolve.llm.base import ProviderOutage, UsageLimitError
+from openevolve.llm.claude_code import HISTORY_HEADINGS, ClaudeCodeLLM
+
+FAKE = Path(__file__).parent / "fake_claude.py"
+# The recorded rate_limit_event's resetsAt (Unix seconds), which usage_limit rejects at
+RESETS_AT = 1798491600
 
 
-class TestClaudeCodeLLM(unittest.TestCase):
-    def _make_cfg(self, **overrides):
-        cfg = MagicMock()
-        cfg.name = overrides.get("name", "sonnet")
-        cfg.system_message = overrides.get("system_message", None)
-        cfg.max_tokens = overrides.get("max_tokens", 16000)
-        cfg.timeout = overrides.get("timeout", 60)
-        cfg.weight = overrides.get("weight", 1.0)
-        cfg.retries = overrides.get("retries", 3)
-        cfg.retry_delay = overrides.get("retry_delay", 5)
-        cfg.max_budget_usd = overrides.get("max_budget_usd", 1.0)
-        cfg.cwd = overrides.get("cwd", None)
-        return cfg
+class Word(BaseModel):
+    """The structured output the recorded `structured` turn answered"""
 
-    def test_init_defaults(self):
-        llm = ClaudeCodeLLM(self._make_cfg())
-        self.assertEqual(llm.model, "sonnet")
-        self.assertEqual(llm.max_tokens, 16000)
-        self.assertEqual(llm.timeout, 60)
-        self.assertEqual(llm.weight, 1.0)
+    word: str
 
-    def test_init_with_custom_model(self):
-        llm = ClaudeCodeLLM(self._make_cfg(name="opus"))
-        self.assertEqual(llm.model, "opus")
 
-    def test_factory_function(self):
-        cfg = self._make_cfg()
-        llm = init_claude_code_client(cfg)
-        self.assertIsInstance(llm, ClaudeCodeLLM)
-        self.assertEqual(llm.model, "sonnet")
+def claude(directory, turns_script, name="claude"):
+    """A claude_bin that runs the stand-in with `turns_script`, and its message log"""
+    script = directory / f"{name}.json"
+    script.write_text(json.dumps({"turns": turns_script}))
+    log = directory / f"{name}.messages"
+    wrapper = directory / name
+    wrapper.write_text(f'#!/bin/sh\nexec {sys.executable} {FAKE} {script} {log} "$@"\n')
+    wrapper.chmod(0o755)
+    return wrapper, log
 
-    @patch("openevolve.llm.claude_code.subprocess.run")
-    def test_generate_calls_cli(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=0, stdout="Generated response text", stderr="")
-        llm = ClaudeCodeLLM(self._make_cfg(timeout=10))
-        result = asyncio.run(llm.generate("test prompt"))
-        self.assertEqual(result, "Generated response text")
-        mock_run.assert_called_once()
-        cmd = mock_run.call_args[0][0]
-        self.assertEqual(cmd[0], "claude")
-        self.assertIn("-p", cmd)
-        self.assertIn("--model", cmd)
-        self.assertIn("sonnet", cmd)
-        self.assertNotIn("test prompt", cmd)
-        self.assertEqual(mock_run.call_args.kwargs["input"], "test prompt")
 
-    @patch("openevolve.llm.claude_code.subprocess.run")
-    def test_large_prompt_not_passed_as_argument(self, mock_run):
-        # Linux caps a single argv string at 128 KiB (MAX_ARG_STRLEN); a prompt that
-        # carries a few parent programs easily exceeds it, so it must go through stdin.
-        mock_run.return_value = MagicMock(returncode=0, stdout="response", stderr="")
-        llm = ClaudeCodeLLM()
-        prompt = "x" * 200_000
-        asyncio.run(llm.generate(prompt))
-        cmd = mock_run.call_args[0][0]
-        self.assertTrue(all(len(arg) < 128 * 1024 for arg in cmd))
-        self.assertEqual(mock_run.call_args.kwargs["input"], prompt)
+def messages(log):
+    """What each user message the stand-in read was, in order"""
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text().splitlines()]
 
-    @patch("openevolve.llm.claude_code.subprocess.run")
-    def test_system_message_passed(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=0, stdout="response", stderr="")
-        llm = ClaudeCodeLLM(self._make_cfg(timeout=10))
-        asyncio.run(llm.generate("prompt", system_message="You are an expert."))
-        cmd = mock_run.call_args[0][0]
-        idx = cmd.index("--system-prompt")
-        self.assertEqual(cmd[idx + 1], "You are an expert.")
 
-    @patch("openevolve.llm.claude_code.subprocess.run")
-    def test_empty_response_raises(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=1, stdout="", stderr="error msg")
-        llm = ClaudeCodeLLM(self._make_cfg(timeout=10, retries=0))
-        with self.assertRaises(RuntimeError):
-            asyncio.run(llm.generate("test prompt"))
+def llm(claude_bin, **fields):
+    """A claude_code model on `claude_bin` that does not wait between retries"""
+    config = dict(name="opus", claude_bin=str(claude_bin), retries=0, retry_delay=0, timeout=30)
+    return ClaudeCodeLLM(LLMModelConfig(**{**config, **fields}))
 
-    def test_nonzero_exit_with_stdout_raises(self):
-        llm = ClaudeCodeLLM(self._make_cfg())
-        command = [
-            sys.executable,
-            "-c",
-            "import sys; print('partial output'); "
-            "print('provider failed', file=sys.stderr); sys.exit(7)",
-        ]
-        with self.assertRaisesRegex(RuntimeError, "exited with code 7.*provider failed"):
-            llm._run_cli(command, timeout=5)
 
-    @patch("openevolve.llm.claude_code.subprocess.run")
-    def test_retry_after_failure_with_stdout(self, mock_run):
-        mock_run.side_effect = [
-            MagicMock(returncode=7, stdout="partial output", stderr="transient error"),
-            MagicMock(returncode=0, stdout="complete response", stderr=""),
-        ]
-        llm = ClaudeCodeLLM(self._make_cfg(timeout=10, retries=1, retry_delay=0))
-        result = asyncio.run(llm.generate("test prompt"))
-        self.assertEqual(result, "complete response")
-        self.assertEqual(mock_run.call_count, 2)
+def test_a_turn_sends_the_system_message_and_prompt_as_one_user_message(tmp_path):
+    """The system message prefixes the prompt, as codex_app_server sends it, and Claude
+    Code's own system prompt stays: no --system-prompt"""
+    claude_bin, log = claude(tmp_path, [{"events": ["tool_then_one"]}])
 
-    @patch("openevolve.llm.claude_code.subprocess.run")
-    def test_nonzero_exit_with_stdout_exhausts_retries(self, mock_run):
-        mock_run.return_value = MagicMock(
-            returncode=7, stdout="partial output", stderr="persistent error"
+    reply = asyncio.run(llm(claude_bin).generate("Say one.", system_message="Be brief."))
+
+    assert reply == "one"
+    (sent,) = messages(log)
+    assert sent["text"] == "Be brief.\n\nSay one."
+    assert sent["argv"] == [
+        *("-p", "--input-format", "stream-json", "--output-format", "stream-json"),
+        *("--verbose", "--model", "opus"),
+    ]
+
+
+def test_a_requests_effort_and_budget_reach_the_command(tmp_path):
+    claude_bin, log = claude(tmp_path, [{"events": ["two"]}])
+
+    asyncio.run(llm(claude_bin, max_budget_usd=2.5).generate("p", reasoning_effort="high"))
+
+    (sent,) = messages(log)
+    assert sent["argv"][-4:] == ["--effort", "high", "--max-budget-usd", "2.5"]
+
+
+def test_an_effort_claude_does_not_take_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="Invalid reasoning_effort: none"):
+        llm(tmp_path / "claude", reasoning_effort="none")
+
+
+def test_a_structured_turn_returns_its_structured_output(tmp_path):
+    """The schema goes as --json-schema; the reply is the result's structured_output"""
+    claude_bin, log = claude(tmp_path, [{"events": ["structured"]}])
+
+    reply = asyncio.run(
+        llm(claude_bin).generate_structured_with_context(
+            "", [{"role": "user", "content": "Say a fruit."}], Word
         )
-        llm = ClaudeCodeLLM(self._make_cfg(timeout=10, retries=2, retry_delay=0))
-        with self.assertRaisesRegex(RuntimeError, "exited with code 7"):
-            asyncio.run(llm.generate("test prompt"))
-        self.assertEqual(mock_run.call_count, 3)
+    )
 
-    @patch("openevolve.llm.claude_code.subprocess.run")
-    def test_retry_on_failure(self, mock_run):
-        mock_run.side_effect = [
-            MagicMock(returncode=1, stdout="", stderr="transient error"),
-            MagicMock(returncode=0, stdout="success after retry", stderr=""),
-        ]
-        llm = ClaudeCodeLLM(self._make_cfg(timeout=10, retries=1, retry_delay=0))
-        result = asyncio.run(llm.generate("test prompt", retry_delay=0))
-        self.assertEqual(result, "success after retry")
-        self.assertEqual(mock_run.call_count, 2)
+    assert reply == Word(word="apple")
+    argv = messages(log)[0]["argv"]
+    assert json.loads(argv[argv.index("--json-schema") + 1]) == Word.model_json_schema()
 
-    @patch("openevolve.llm.claude_code.subprocess.run")
-    def test_retries_exhausted_raises(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=1, stdout="", stderr="persistent error")
-        llm = ClaudeCodeLLM(self._make_cfg(timeout=10, retries=2, retry_delay=0))
-        with self.assertRaises(RuntimeError):
-            asyncio.run(llm.generate("test prompt", retry_delay=0))
-        self.assertEqual(mock_run.call_count, 3)
 
-    @patch("openevolve.llm.claude_code.subprocess.run")
-    def test_generate_with_context(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=0, stdout="ctx response", stderr="")
-        llm = ClaudeCodeLLM(self._make_cfg(timeout=10))
-        result = asyncio.run(
-            llm.generate_with_context(
-                system_message="sys",
-                messages=[
-                    {"role": "user", "content": "first"},
-                    {"role": "assistant", "content": "ignored"},
-                    {"role": "user", "content": "second"},
-                ],
-            )
+def test_earlier_messages_go_before_the_prompt_under_their_headings(tmp_path):
+    claude_bin, log = claude(tmp_path, [{"events": ["two"]}])
+
+    asyncio.run(
+        llm(claude_bin).generate_with_context(
+            "Be brief.",
+            [
+                {"role": "user", "content": "Write it."},
+                {"role": "assistant", "content": "Written."},
+                {"role": "user", "content": "Fix it."},
+            ],
         )
-        self.assertEqual(result, "ctx response")
-        self.assertIn("first\n\nsecond", mock_run.call_args.kwargs["input"])
+    )
+
+    assert messages(log)[0]["text"] == (
+        f"{HISTORY_HEADINGS['user']}\n\nBe brief.\n\nWrite it.\n\n"
+        f"{HISTORY_HEADINGS['assistant']}\n\nWritten.\n\n"
+        f"{HISTORY_HEADINGS['prompt']}\n\nFix it."
+    )
 
 
-class TestMaxBudgetConfig(unittest.TestCase):
-    def test_max_budget_usd_in_model_config(self):
-        from openevolve.config import LLMModelConfig
+def test_each_turn_runs_in_a_new_directory_with_the_links_and_the_program(tmp_path):
+    """The turn edits program.py, which is read back before its directory goes"""
+    base = tmp_path / "workspace"
+    base.mkdir()
+    (base / "competition").symlink_to(tmp_path)
+    (base / "leftover.py").write_text("x = 0\n")
+    claude_bin, log = claude(
+        tmp_path, [{"events": ["tool_then_one"], "shell": "echo 'x = 2' > program.py"}]
+    )
+    model = llm(claude_bin, cwd=str(base), turn_directory=True, turn_program="program.py")
 
-        cfg = LLMModelConfig(max_budget_usd=2.5)
-        self.assertEqual(cfg.max_budget_usd, 2.5)
+    asyncio.run(model.generate("p", program="x = 1\n"))
 
-    def test_max_budget_usd_default_none(self):
-        from openevolve.config import LLMModelConfig
+    (sent,) = messages(log)
+    assert Path(sent["cwd"]).parent == base
+    assert sent["listing"] == ["competition", "program.py"]
+    assert model.last_turn_program == "x = 2\n"
+    assert sorted(path.name for path in base.iterdir()) == ["competition", "leftover.py"]
 
-        cfg = LLMModelConfig()
-        self.assertIsNone(cfg.max_budget_usd)
 
-    def test_max_budget_usd_from_dict(self):
-        from openevolve.config import Config
+def test_a_reply_sent_while_a_try_runs_is_answered_until_the_try_answers(tmp_path):
+    """The second message, in the same process, names the pending try; once its answer
+    is beside it, that turn's reply is the request's"""
+    claude_bin, log = claude(
+        tmp_path,
+        [
+            {"events": ["tool_then_one"], "shell": "mkdir tries && touch tries/a.py"},
+            {"events": ["two"], "shell": "touch tries/a.answer"},
+        ],
+    )
+    model = llm(
+        claude_bin,
+        cwd=str(tmp_path),
+        turn_directory=True,
+        turn_pending="**/tries/*.py",
+        turn_pending_done=".answer",
+    )
 
-        config = Config.from_dict(
-            {
-                "llm": {
-                    "provider": "claude_code",
-                    "models": [{"name": "sonnet", "max_budget_usd": 3.0, "weight": 1.0}],
-                }
+    assert asyncio.run(model.generate("p")) == "two"
+    first, second = messages(log)
+    assert second["text"] == TURN_PENDING_PROMPT.format(pending="tries/a.py", done=".answer")
+    assert second["cwd"] == first["cwd"]
+
+
+def test_the_deadline_waits_while_a_try_runs(tmp_path):
+    """The try answers 3 s into a 1 s timeout: the turn waits for it"""
+    claude_bin, _ = claude(
+        tmp_path,
+        [
+            {"events": ["tool_then_one"], "shell": "mkdir tries && touch tries/a.py"},
+            {"events": ["two"], "shell": "sleep 3 && touch tries/a.answer"},
+        ],
+    )
+    model = llm(
+        claude_bin,
+        timeout=1,
+        cwd=str(tmp_path),
+        turn_directory=True,
+        turn_pending="**/tries/*.py",
+        turn_pending_done=".answer",
+    )
+
+    assert asyncio.run(model.generate("p")) == "two"
+
+
+def test_a_turn_has_its_whole_timeout_to_read_a_tries_answer(tmp_path):
+    """With a 4 s timeout, the try answers at 6 s and the turn replies 3 s later, past
+    the deadline that its pending try extended to 8 s, within 4 s of the answer"""
+    claude_bin, _ = claude(
+        tmp_path,
+        [
+            {"events": ["tool_then_one"], "shell": "mkdir tries && touch tries/a.py"},
+            {"events": ["two"], "shell": "sleep 6 && touch tries/a.answer && sleep 3"},
+        ],
+    )
+    model = llm(
+        claude_bin,
+        timeout=4,
+        cwd=str(tmp_path),
+        turn_directory=True,
+        turn_pending="**/tries/*.py",
+        turn_pending_done=".answer",
+    )
+
+    assert asyncio.run(model.generate("p")) == "two"
+
+
+def test_a_turn_past_its_timeout_with_nothing_pending_times_out(tmp_path):
+    claude_bin, _ = claude(tmp_path, [{"events": ["two"], "shell": "sleep 3"}])
+
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(llm(claude_bin, timeout=1).generate("p"))
+
+
+def test_a_usage_limit_raises_its_reset_after_one_turn(tmp_path):
+    """A rejected rate limit is the subscription's limit: one turn, unretried, with the
+    reset the event names"""
+    claude_bin, log = claude(tmp_path, [{"events": ["usage_limit"]}])
+
+    with pytest.raises(UsageLimitError) as raised:
+        asyncio.run(llm(claude_bin, retries=2).generate("p"))
+
+    assert raised.value.resets_at == datetime.fromtimestamp(RESETS_AT, timezone.utc)
+    assert str(raised.value) == "You've hit your weekly limit · resets Dec 29, 1am"
+    assert len(messages(log)) == 1
+
+
+def test_a_missing_login_is_an_outage_after_one_turn(tmp_path):
+    claude_bin, log = claude(tmp_path, [{"events": ["not_logged_in"]}])
+
+    with pytest.raises(ProviderOutage, match="Not logged in"):
+        asyncio.run(llm(claude_bin, retries=2).generate("p"))
+
+    assert len(messages(log)) == 1
+
+
+def test_a_claude_that_exits_mid_turn_is_retried(tmp_path):
+    """The first process exits before its result; the retry's turn replies"""
+    claude_bin, log = claude(tmp_path, [{"events": [], "shell": "exit 3"}, {"events": ["two"]}])
+
+    assert asyncio.run(llm(claude_bin, retries=1).generate("p")) == "two"
+    assert len(messages(log)) == 2
+
+
+def test_structured_output_takes_the_claude_code_provider():
+    config = Config.from_dict(
+        {
+            "llm": {
+                "structured_output": True,
+                "models": [{"name": "opus", "provider": "claude_code"}],
             }
-        )
-        self.assertEqual(config.llm.models[0].max_budget_usd, 3.0)
-
-
-class TestProviderRegistry(unittest.TestCase):
-    def test_claude_code_in_registry(self):
-        from openevolve.llm.ensemble import _PROVIDER_REGISTRY
-
-        self.assertIn("claude_code", _PROVIDER_REGISTRY)
-
-    def test_ensemble_creates_claude_code(self):
-        from openevolve.llm.ensemble import _create_model
-
-        cfg = MagicMock()
-        cfg.init_client = None
-        cfg.provider = "claude_code"
-        cfg.name = "sonnet"
-        cfg.system_message = None
-        cfg.max_tokens = 4096
-        cfg.timeout = 60
-        cfg.weight = 1.0
-        cfg.max_budget_usd = 1.0
-        cfg.cwd = None
-        model = _create_model(cfg)
-        self.assertIsInstance(model, ClaudeCodeLLM)
-
-
-if __name__ == "__main__":
-    unittest.main()
+        }
+    )
+    assert config.llm.models[0].structured_output

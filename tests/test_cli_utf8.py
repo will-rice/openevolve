@@ -21,13 +21,27 @@ command = [sys.executable, '-c', write_text]
 case = sys.argv[1]
 
 if case in ('claude_output', 'claude_input'):
+    import asyncio
+    import os
+    import tempfile
+    from openevolve.config import LLMModelConfig
     from openevolve.llm.claude_code import ClaudeCodeLLM
-    model = ClaudeCodeLLM()
-    if case == 'claude_input':
-        command = [sys.executable, '-c', 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())']
-        result = model._run_cli(command, timeout=5, prompt=text)
-    else:
-        result = model._run_cli(command, timeout=5)
+    # A `claude` whose turn's result is the text, or the message it read
+    reply = repr(text) if case == 'claude_output' else 'message["message"]["content"]'
+    stand_in = (
+        'import json, sys\n'
+        'message = json.loads(sys.stdin.buffer.readline())\n'
+        f'result = {{"type": "result", "is_error": False, "result": {reply}, '
+        '"num_turns": 1, "duration_ms": 1}\n'
+        'sys.stdout.buffer.write((json.dumps(result, ensure_ascii=False) + chr(10)).encode())\n'
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        claude = os.path.join(directory, 'claude')
+        with open(claude, 'w', encoding='utf-8') as wrapper:
+            wrapper.write(f'#!{sys.executable}\n{stand_in}')
+        os.chmod(claude, 0o755)
+        model = ClaudeCodeLLM(LLMModelConfig(claude_bin=claude, retries=0, timeout=5))
+        result = asyncio.run(model.generate(text))
 elif case == 'copilot_output':
     from openevolve.llm.copilot_cli import CopilotCLILLM
     result = CopilotCLILLM()._run_cli(command, timeout=5)

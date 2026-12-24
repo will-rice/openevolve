@@ -100,9 +100,9 @@ class TestStructuredOutputConfig(unittest.TestCase):
 
     def test_other_provider_is_rejected(self):
         with self.assertRaisesRegex(
-            ValueError, "needs the OpenAI or codex_app_server.*'claude_code'"
+            ValueError, "needs the OpenAI, codex_app_server or claude_code.*'copilot_cli'"
         ):
-            Config.from_dict(_config_dict(structured_output=True, provider="claude_code"))
+            Config.from_dict(_config_dict(structured_output=True, provider="copilot_cli"))
 
     def test_manual_mode_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "manual_mode"):

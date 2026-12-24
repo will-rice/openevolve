@@ -1,0 +1,379 @@
+"""
+What the agent CLI providers (codex_app_server, claude_code) share: a request is one agent
+turn, run in a directory, that may start work it must wait for.
+
+AgentTurnLLM holds a turn's options and runs each request through them, with retries:
+
+- `cwd`: the directory turns start in (the process's when unset).
+- `turn_directory: true` runs each turn in a new temporary directory under cwd that holds
+  a link to each of cwd's symbolic links and is removed after the turn, so a turn writes
+  where no other turn looks.
+- `turn_program: <name>` also writes the request's program (the worker's parent,
+  kwargs["program"]) there under that name, and reads it back when the turn ends
+  (`last_turn_program`): a full rewrite's program is that file.
+- `turn_pending: <glob>` with `turn_pending_done: <suffix>` names work a turn starts that
+  it must wait for (files under its directory, each done when the file with that suffix
+  is beside it): the turn's deadline waits while any is pending, and a reply sent while
+  one runs is answered with TURN_PENDING_PROMPT in the same conversation, until all have
+  answered.
+
+A subclass runs the turn itself (`_run_turn`). UsageLimitError and ProviderOutage are
+never retried: another turn only meets the same limit or outage.
+"""
+
+import asyncio
+import contextlib
+import json
+import logging
+import math
+import os
+import queue
+import subprocess
+import tempfile
+import threading
+import time
+from abc import abstractmethod
+from collections import deque
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional, Type, TypeVar
+
+from pydantic import BaseModel
+
+from openevolve.llm.base import LLMInterface, ProviderOutage, UsageLimitError
+
+ReplyT = TypeVar("ReplyT", bound=BaseModel)
+
+logger = logging.getLogger(__name__)
+
+# Sent as a new turn of the same conversation when a turn replies while work it started
+# is pending (turn_pending)
+TURN_PENDING_PROMPT = (
+    "You replied while work you started was still running: {pending}. Wait for each one's "
+    "answer, the file ending in {done} beside it, read it, and then reply again, in the same "
+    "format."
+)
+
+
+def _cfg_value(model_cfg: Any, attr: str, default: Any) -> Any:
+    value = getattr(model_cfg, attr, None)
+    return default if value is None else value
+
+
+class JsonLinesProcess:
+    """A child process that writes one JSON object per line to stdout.
+
+    A background thread feeds a queue, so reads honor a wall-clock deadline instead of
+    blocking forever on a hung process.
+    """
+
+    def __init__(self, proc: "subprocess.Popen", name: str, stderr_tail: int = 500):
+        self.proc = proc
+        self.name = name
+        self._messages: "queue.Queue[Any]" = queue.Queue()
+        self._pending: "deque[Any]" = deque()
+        self._stderr_tail = stderr_tail
+        self._reader = threading.Thread(target=self._read_stdout, daemon=True)
+        self._reader.start()
+
+    def _read_stdout(self) -> None:
+        try:
+            for line in self.proc.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    self._messages.put(json.loads(line))
+                except json.JSONDecodeError:
+                    logger.debug(f"Non-JSON line from {self.name}: {line[:200]}")
+        except (ValueError, OSError):
+            pass
+        finally:
+            self._messages.put(None)  # EOF sentinel
+
+    def stderr_summary(self) -> str:
+        try:
+            raw = (self.proc.stderr.read() or "") if self.proc.stderr else ""
+        except (ValueError, OSError):
+            raw = ""
+        return raw.strip()[-self._stderr_tail :]
+
+    def next_message(self, deadline: float) -> Dict[str, Any]:
+        """Return the next JSON message, honoring the wall-clock deadline."""
+        if self._pending:
+            return self._pending.popleft()
+        return self._read_message(deadline)
+
+    def _read_message(self, deadline: float) -> Dict[str, Any]:
+        """Wait for the next new message from the process (ignores parked ones)."""
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise asyncio.TimeoutError(f"{self.name} did not respond in time")
+        try:
+            message = self._messages.get(timeout=remaining)
+        except queue.Empty:
+            raise asyncio.TimeoutError(f"{self.name} did not respond in time")
+        if message is None:  # EOF: the process exited
+            raise RuntimeError(f"{self.name} exited unexpectedly. stderr: {self.stderr_summary()}")
+        return message
+
+    def send(self, payload: Dict[str, Any]) -> None:
+        """Write `payload` to the process's stdin as one line of JSON."""
+        try:
+            self.proc.stdin.write(json.dumps(payload) + "\n")
+            self.proc.stdin.flush()
+        except (ValueError, OSError, BrokenPipeError) as e:
+            raise RuntimeError(f"Failed to write to {self.name}: {e}. {self.stderr_summary()}")
+
+    def close(self) -> None:
+        try:
+            if self.proc.stdin:
+                self.proc.stdin.close()
+        except (OSError, ValueError):
+            pass
+        # Closing stdout while the reader is blocked in it can wait forever for
+        # the stream's lock. Stop and reap the child before closing its read pipes.
+        try:
+            self.proc.terminate()
+            self.proc.wait(timeout=5)
+        except Exception:
+            try:
+                self.proc.kill()
+                self.proc.wait(timeout=5)
+            except Exception:
+                pass
+        for stream in (self.proc.stdout, self.proc.stderr):
+            try:
+                if stream:
+                    stream.close()
+            except (OSError, ValueError):
+                pass
+
+
+class AgentTurnLLM(LLMInterface):
+    """An LLM whose every request is one agent turn, in a directory of the turn options'
+    choosing (see the module docstring)
+
+    Subclasses set `name` (the CLI, for messages) and implement `_run_turn`.
+    """
+
+    name = "agent"
+
+    def __init__(self, model_cfg: Any, default_model: str):
+        self.model = _cfg_value(model_cfg, "name", default_model)
+        self.system_message = getattr(model_cfg, "system_message", None)
+        self.timeout = _cfg_value(model_cfg, "timeout", 300)
+        self.weight = _cfg_value(model_cfg, "weight", 1.0)
+        self.retries = _cfg_value(model_cfg, "retries", 3)
+        self.retry_delay = _cfg_value(model_cfg, "retry_delay", 5)
+        self.reasoning_effort = getattr(model_cfg, "reasoning_effort", None)
+        self.cwd = getattr(model_cfg, "cwd", None)
+        self.turn_directory = bool(_cfg_value(model_cfg, "turn_directory", False))
+        self.turn_program = getattr(model_cfg, "turn_program", None)
+        # Work the turn starts that it must wait for: files matching turn_pending under the
+        # turn's directory, each done when the file with suffix turn_pending_done is beside it
+        self.turn_pending = getattr(model_cfg, "turn_pending", None)
+        self.turn_pending_done = getattr(model_cfg, "turn_pending_done", None)
+        if (self.turn_pending is None) != (self.turn_pending_done is None):
+            raise ValueError("turn_pending and turn_pending_done go together")
+        if self.turn_pending is not None and not self.turn_directory:
+            raise ValueError("turn_pending looks in the turn's directory: set turn_directory")
+        # turn_program's file as the latest turn left it; None if it removed the file
+        self.last_turn_program: Optional[str] = None
+        if self.turn_program is not None and not self.turn_directory:
+            raise ValueError("turn_program writes into the turn's directory: set turn_directory")
+
+    async def generate(self, prompt: str, **kwargs) -> str:
+        sys_msg = kwargs.pop("system_message", self.system_message) or ""
+        return await self.generate_with_context(
+            system_message=sys_msg,
+            messages=[{"role": "user", "content": prompt}],
+            **kwargs,
+        )
+
+    async def generate_with_context(
+        self, system_message: str, messages: List[Dict[str, str]], **kwargs
+    ) -> str:
+        return await self._generate(system_message, messages, None, kwargs)
+
+    async def generate_structured_with_context(
+        self,
+        system_message: str,
+        messages: List[Dict[str, str]],
+        output_type: Type[ReplyT],
+        **kwargs,
+    ) -> ReplyT:
+        """Run the turn with `output_type`'s JSON schema as its structured output, which
+        the CLI enforces, and return the reply parsed into `output_type`
+        (llm.structured_output).
+
+        Raises:
+            pydantic.ValidationError: The final message does not parse into `output_type`
+        """
+        text = await self._generate(
+            system_message, messages, output_type.model_json_schema(), kwargs
+        )
+        return output_type.model_validate_json(text)
+
+    def _validate_effort(self, effort: Optional[str]) -> None:
+        """Raise ValueError for a reasoning effort the CLI does not take"""
+
+    async def _generate(
+        self,
+        system_message: str,
+        messages: List[Dict[str, str]],
+        output_schema: Optional[Dict[str, Any]],
+        kwargs: Dict[str, Any],
+    ) -> str:
+        """One turn with retries; its final message's text
+
+        The last message is the turn's input, earlier ones its history (assistant replies
+        included); the system message prefixes the first message.
+
+        Raises:
+            ValueError: The last message is not the user's, or a message has another role
+        """
+        if messages[-1]["role"] != "user":
+            raise ValueError(
+                f"{self.name} turns end with a user message, not {messages[-1]['role']!r}"
+            )
+        for message in messages[:-1]:
+            if message["role"] not in ("user", "assistant"):
+                raise ValueError(
+                    f"{self.name} history takes user and assistant messages, not "
+                    f"{message['role']!r}"
+                )
+        texts = [m["content"] for m in messages]
+        if system_message:
+            texts[0] = f"{system_message}\n\n{texts[0]}"
+        history = [(m["role"], text) for m, text in zip(messages[:-1], texts[:-1])]
+        prompt = texts[-1]
+
+        timeout = kwargs.get("timeout", self.timeout)
+        # A request's own effort, as llm/openai.py takes one, over the model's
+        effort = kwargs.get("reasoning_effort", self.reasoning_effort)
+        self._validate_effort(effort)
+        # The program the request is about (the worker's parent), which turn_program needs
+        program = kwargs.get("program")
+        if self.turn_program is not None and program is None:
+            raise ValueError("turn_program needs the request's program (kwargs['program'])")
+        retries = kwargs.get("retries", self.retries)
+        retry_delay = kwargs.get("retry_delay", self.retry_delay)
+
+        loop = asyncio.get_event_loop()
+        for attempt in range(retries + 1):
+            try:
+                return await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None,
+                        lambda: self._turn(
+                            prompt, timeout, output_schema, history, effort, program
+                        ),
+                    ),
+                    # With turn_pending, the turn's own deadline waits for its pending work
+                    timeout=None if self.turn_pending is not None else timeout + 30,
+                )
+            except FileNotFoundError:
+                logger.error(f"The {self.name} CLI was not found. Install it and log in first.")
+                raise
+            except (UsageLimitError, ProviderOutage) as e:
+                # Another turn meets the same limit or outage; the caller acts on it
+                logger.error(f"{self.name}: {e} (not retried)")
+                raise
+            except asyncio.TimeoutError:
+                if attempt < retries:
+                    logger.warning(
+                        f"{self.name} timeout on attempt {attempt + 1}/{retries + 1}. Retrying..."
+                    )
+                    await asyncio.sleep(retry_delay)
+                else:
+                    logger.error(f"All {retries + 1} attempts failed with timeout")
+                    raise
+            except Exception as e:
+                if attempt < retries:
+                    logger.warning(
+                        f"{self.name} error on attempt {attempt + 1}/{retries + 1}: {e}. Retrying..."
+                    )
+                    await asyncio.sleep(retry_delay)
+                else:
+                    logger.error(f"All {retries + 1} attempts failed with error: {e}")
+                    raise
+
+    def _turn(
+        self,
+        prompt: str,
+        timeout: int,
+        output_schema: Optional[Dict[str, Any]],
+        history: List[tuple],
+        effort: Optional[str],
+        program: Optional[str],
+    ) -> str:
+        """The turn in its directory (turn_directory); keeps the program it left"""
+        with self._turn_cwd(program) as cwd:
+            response = self._run_turn(prompt, timeout, output_schema, history, effort, cwd)
+            if self.turn_program is not None:
+                left = Path(cwd) / self.turn_program
+                self.last_turn_program = left.read_text() if left.is_file() else None
+            return response
+
+    @contextlib.contextmanager
+    def _turn_cwd(self, program: Optional[str]) -> Iterator[Optional[str]]:
+        """The directory the turn runs in: with turn_directory, a new one under cwd holding
+        a link to each of its symbolic links, so the turn sees the same inputs and nothing a
+        turn before it wrote, and the request's program as turn_program; else cwd"""
+        if not self.turn_directory:
+            yield self.cwd
+            return
+        base = Path(self.cwd or os.getcwd())
+        with tempfile.TemporaryDirectory(dir=base, prefix="turn-") as cwd:
+            for entry in base.iterdir():
+                if entry.is_symlink():
+                    (Path(cwd) / entry.name).symlink_to(entry.resolve())
+            # The request's program as a file, for the model to edit and run
+            if self.turn_program is not None and program is not None:
+                (Path(cwd) / self.turn_program).write_text(program)
+            yield cwd
+
+    def pending(self, cwd: Optional[str]) -> List[str]:
+        """The turn's pending work (turn_pending), relative to its directory"""
+        if self.turn_pending is None:
+            return []
+        return sorted(
+            str(path.relative_to(cwd))
+            for path in Path(cwd).glob(self.turn_pending)
+            if not path.with_suffix(self.turn_pending_done).exists()
+        )
+
+    def pending_prompt(self, waiting: List[str]) -> str:
+        """What a reply sent while `waiting` runs is answered with"""
+        return TURN_PENDING_PROMPT.format(pending=", ".join(waiting), done=self.turn_pending_done)
+
+    def extend(self, cwd: Optional[str], timeout: int) -> Optional[float]:
+        """A new deadline while the turn's work is pending, or `timeout` after its latest
+        work answered, so a turn has its whole timeout to read an answer; None past both"""
+        if self.pending(cwd):
+            return time.monotonic() + timeout
+        if self.turn_pending is None:
+            return None
+        answered = [
+            path.with_suffix(self.turn_pending_done).stat().st_mtime
+            for path in Path(cwd).glob(self.turn_pending)
+        ]
+        left = max(answered, default=-math.inf) + timeout - time.time()
+        return time.monotonic() + left if left > 0 else None
+
+    @abstractmethod
+    def _run_turn(
+        self,
+        prompt: str,
+        timeout: int,
+        output_schema: Optional[Dict[str, Any]],
+        history: List[tuple],
+        effort: Optional[str],
+        cwd: Optional[str],
+    ) -> str:
+        """Run one turn in `cwd` and return its final message's text (the structured
+        output's JSON with `output_schema`). `history` is the (role, text) of each earlier
+        message. Until `timeout` passes without a reply, or while `pending(cwd)` is not
+        empty, the turn goes on (`extend`); a reply sent while work is pending gets
+        `pending_prompt` in the same conversation.
+        """

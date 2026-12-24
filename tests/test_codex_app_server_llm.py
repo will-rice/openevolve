@@ -787,6 +787,6 @@ class TestStructuredOutput(unittest.TestCase):
 
 def process_turn_pending_prompt(pending):
     """TURN_PENDING_PROMPT as the provider fills it for `pending` and `.answer`"""
-    from openevolve.llm.codex_app_server import TURN_PENDING_PROMPT
+    from openevolve.llm.agent_turn import TURN_PENDING_PROMPT
 
     return TURN_PENDING_PROMPT.format(pending=pending, done=".answer")

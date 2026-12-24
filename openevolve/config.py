@@ -101,19 +101,21 @@ class LLMModelConfig:
     # and its sandbox mode ("read-only", the default, or "workspace-write": the turn may
     # write under `cwd` alone, without network)
     codex_bin: Optional[str] = None
+    # Claude Code CLI: the `claude` executable to run
+    claude_bin: Optional[str] = None
     cwd: Optional[str] = None
     sandbox: Optional[str] = None
-    # Codex app-server: run each turn in a new temporary directory under `cwd` (or the
-    # process's), holding a link to each of its symbolic links and removed after the
-    # turn, so no turn sees what another wrote
+    # Codex app-server and Claude Code (llm/agent_turn.py): run each turn in a new
+    # temporary directory under `cwd` (or the process's), holding a link to each of its
+    # symbolic links and removed after the turn, so no turn sees what another wrote
     turn_directory: Optional[bool] = None
-    # Codex app-server, with turn_directory: write the request's program (the worker's
-    # parent) into the turn's directory under this name
+    # Codex app-server and Claude Code, with turn_directory: write the request's program
+    # (the worker's parent) into the turn's directory under this name
     turn_program: Optional[str] = None
-    # Codex app-server, with turn_directory: work a turn starts that it must wait for, a
-    # glob under its directory, each done when the file with suffix turn_pending_done is
-    # beside it; the turn's deadline waits for it, and a reply sent while it runs is sent
-    # back until it answers
+    # Codex app-server and Claude Code, with turn_directory: work a turn starts that it
+    # must wait for, a glob under its directory, each done when the file with suffix
+    # turn_pending_done is beside it; the turn's deadline waits for it, and a reply sent
+    # while it runs is sent back until it answers
     turn_pending: Optional[str] = None
     turn_pending_done: Optional[str] = None
 
@@ -762,10 +764,10 @@ class Config:
             )
         structured_models = [model for model in self.llm.models if model.structured_output]
         for model in structured_models:
-            if model.provider not in (None, "openai", "codex_app_server"):
+            if model.provider not in (None, "openai", "codex_app_server", "claude_code"):
                 raise ValueError(
-                    f"llm.structured_output=true needs the OpenAI or codex_app_server "
-                    f"provider, but model {model.name!r} uses provider {model.provider!r}"
+                    f"llm.structured_output=true needs the OpenAI, codex_app_server or "
+                    f"claude_code provider, but model {model.name!r} uses provider {model.provider!r}"
                 )
             if model.manual_mode:
                 raise ValueError(
