@@ -150,6 +150,7 @@ def test_a_rejected_attempt_reaches_the_next_prompt_from_its_parent(tmp_path):
             "  parallel_evaluations: 1\n"
             "reject_unchanged_metrics: true\n"
             "evaluation_retries: 0\n"
+            "checkpoint_interval: 3\n"
         )
         result = subprocess.run(
             [
@@ -181,6 +182,14 @@ def test_a_rejected_attempt_reaches_the_next_prompt_from_its_parent(tmp_path):
     history = prompts[2].split("## Previous Attempts")[1].split("## Top Performing")[0]
     assert "- Changes: edit number 1" in history
     assert "- Outcome: Evaluation is identical to the parent's" in history
+    # The checkpoint keeps which model made each attempt
+    (checkpoint,) = (tmp_path / "out" / "checkpoints").glob("checkpoint_*")
+    attempts = [
+        attempt
+        for path in (checkpoint / "programs").glob("*.json")
+        for attempt in json.loads(path.read_text()).get("attempts", [])
+    ]
+    assert attempts and {attempt["model"] for attempt in attempts} == {"stub-model"}
 
 
 def test_an_evaluated_outcome_tells_a_tie_from_a_gain_at_full_precision():

@@ -7,7 +7,6 @@ import sys
 import threading
 import time
 import unittest
-from unittest.mock import patch
 
 from openevolve.llm.codex_app_server import CodexAppServerLLM, _AppServerSession
 
@@ -32,9 +31,14 @@ class TestCodexShutdown(unittest.TestCase):
         def close_or_timeout():
             try:
                 if request_timeout:
-                    model = CodexAppServerLLM()
-                    with patch.object(model, "_start_session", return_value=session):
-                        model._run_app_server("test", timeout=0.05)
+
+                    class OnSession(CodexAppServerLLM):
+                        """Runs its turn on `session`"""
+
+                        def _start_session(self, cwd):
+                            return session
+
+                    OnSession()._run_turn("test", 0.05, None, (), None, None)
                 else:
                     session.close()
             except BaseException as error:

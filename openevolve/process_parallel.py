@@ -490,13 +490,16 @@ def _run_iteration(
 
         # The latest reply's explanation, for the parent's attempts (previous_attempts)
         explanation = None
+        # The configured name of the model the iteration drew, which its attempt and its
+        # child's metadata name, so each model's yield can be told apart
+        model_name = _worker_llm_ensemble.models_cfg[model_index].name
 
         def _attempt(outcome: str) -> Optional[Dict[str, str]]:
             """The iteration as its parent keeps it, None unless previous_attempts is
             "parent" and a reply was parsed (a request that failed tried no change)"""
             if _worker_config.prompt.previous_attempts != "parent" or explanation is None:
                 return None
-            return {"changes": explanation, "outcome": outcome}
+            return {"changes": explanation, "outcome": outcome, "model": model_name}
 
         def _reject(error: str, outcome: Optional[str] = None) -> SerializableResult:
             """A failed iteration that still carries what the LLM was asked and answered

@@ -130,13 +130,13 @@ it out. The prompt uses the `structured_diff_user`, `structured_full_rewrite_use
 override like the others (a `structured_full_rewrite_user.txt` in it replaces the rewrite
 one); the reply is stored as its JSON in prompt logs and the evolution trace.
 
-With a codex_app_server model that sets `turn_program: <name>` (and `turn_directory: true`), a
+With a codex_app_server or claude_code model that sets `turn_program: <name>` (and `turn_directory: true`), a
 full rewrite's reply has no `code`: each turn's directory starts with the parent as that file,
 and the program is the file as the turn leaves it (`FileRewriteReply`), since a program of
 hundreds of thousands of characters is too long for a reply. A retry's turn starts from the
 program it fixes.
 
-It requires the OpenAI or codex_app_server provider, no `manual_mode`, and an endpoint that
+It requires the OpenAI, codex_app_server or claude_code provider, no `manual_mode`, and an endpoint that
 supports JSON-schema response formats.
 
 ### Models by iteration
@@ -151,8 +151,11 @@ llm:
 ```
 
 Each iteration draws its model by weight among those that serve its kind; a model without
-`iterations` serves both. An iteration whose kind no model serves is refused.
-A model at its usage limit (a codex app-server model, docs/llm-providers.md) is not drawn
+`iterations` serves both. An iteration whose kind no model serves is refused. With
+`llm.model_selection: round_robin` an iteration instead takes the next model of its kind
+after the one that kind took last, in the order of `models` (per worker process; a model of
+weight 0 is never taken), so two redesign models alternate.
+A model at its usage limit (a codex app-server or Claude Code model, docs/llm-providers.md) is not drawn
 before its reset, within `llm.usage_limit_min_wait` (60 s) and `llm.usage_limit_probe`
 (1800 s). While every model of an iteration's kind is at its limit, the iteration runs in the
 other kind when the run draws both (`0 < full_rewrite_probability < 1`), and waits only while
@@ -177,7 +180,7 @@ llm:
 ```
 
 A full-rewrite iteration sends these with each of its requests, retries included; a diff
-iteration uses the model's own. The OpenAI and codex_app_server providers take a request's
+iteration uses the model's own. The OpenAI, codex_app_server and claude_code providers take a request's
 `reasoning_effort`.
 
 `prompt.programs_as_changes_description` with full rewrites needs `structured_output: true`

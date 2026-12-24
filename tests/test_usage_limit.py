@@ -193,9 +193,9 @@ def test_no_login_is_an_outage_before_any_turn(tmp_path):
     assert turns(log) == []
 
 
-def config_file(directory, models, probability, min_wait, probe):
-    """A run's config: `models`, rewrites drawn with `probability`, and the usage-limit
-    waits"""
+def config_file(directory, models, probability, min_wait, probe, model_selection="weighted"):
+    """A run's config: `models`, picked by `model_selection`, rewrites drawn with
+    `probability`, and the usage-limit waits"""
     (directory / "seed.py").write_text(SEED)
     (directory / "evaluator.py").write_text(EVALUATOR)
     config = {
@@ -209,6 +209,7 @@ def config_file(directory, models, probability, min_wait, probe):
             "timeout": 30,
             "usage_limit_min_wait": min_wait,
             "usage_limit_probe": probe,
+            "model_selection": model_selection,
             "models": models,
         },
     }
@@ -236,10 +237,18 @@ def run_log(directory):
     return "".join(path.read_text() for path in (directory / "out" / "logs").glob("*.log"))
 
 
-def run(directory, models, iterations, probability=1.0, min_wait=60, probe=1800):
-    """Run `openevolve-run` with `models`, rewrites drawn with `probability`; its
-    completed process and log"""
-    config_file(directory, models, probability, min_wait, probe)
+def run(
+    directory,
+    models,
+    iterations,
+    probability=1.0,
+    min_wait=60,
+    probe=1800,
+    model_selection="weighted",
+):
+    """Run `openevolve-run` with `models`, picked by `model_selection`, rewrites drawn
+    with `probability`; its completed process and log"""
+    config_file(directory, models, probability, min_wait, probe, model_selection)
     result = subprocess.run(
         command(directory, iterations),
         cwd=REPO_ROOT,

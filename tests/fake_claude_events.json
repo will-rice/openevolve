@@ -1,0 +1,530 @@
+{
+ "_source": "claude 2.1.354, claude-haiku-5-5, recorded 2026-12-24 in a HOME of its own; trimmed to the fields the provider reads and a few beside them. usage_limit is the recorded not-logged-in turn with the recorded rate_limit_event's status set to rejected and the documented weekly-limit message (code.claude.com/docs/en/errors, \"You've hit your session limit\"): no limit could be reached on purpose.",
+ "tool_then_one": [
+  {
+   "type": "system",
+   "subtype": "init",
+   "cwd": "/tmp/claude-1000/-home-will-projects-google-quantum-ai-2026/40f1ab78-69d8-45ad-ae85-978187da70ad/scratchpad/rec2",
+   "session_id": "b4e659f3-8586-4074-8458-bfcee0574ec3",
+   "tools": [
+    "Bash"
+   ],
+   "model": "claude-haiku-5-5",
+   "permissionMode": "bypassPermissions"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "model": "claude-haiku-5-5",
+    "id": "msg_011CiML1SdBSDoQLL9hUUkje",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+     {
+      "type": "tool_use",
+      "id": "toolu_01Qwqa45gjQ3FjU29fAij7Si",
+      "name": "Bash",
+      "input": {
+       "command": "echo hi > out.txt",
+       "description": "Write \"hi\" into out.txt"
+      },
+      "caller": {
+       "type": "direct"
+      }
+     }
+    ]
+   },
+   "parent_tool_use_id": null,
+   "session_id": "b4e659f3-8586-4074-8458-bfcee0574ec3",
+   "uuid": "03295fab-d179-401d-a49d-b83b9c7360e3",
+   "timestamp": "2026-12-24T22:19:57.678Z",
+   "request_id": "req_011CiML1SU1QqfQmRm3bk1cQ",
+   "wire_tool_inputs": {
+    "toolu_01Qwqa45gjQ3FjU29fAij7Si": {
+     "command": "echo hi > out.txt",
+     "description": "Write \"hi\" into out.txt"
+    }
+   }
+  },
+  {
+   "type": "rate_limit_event",
+   "rate_limit_info": {
+    "status": "allowed_warning",
+    "resetsAt": 1798491600,
+    "rateLimitType": "seven_day",
+    "utilization": 0.81,
+    "overageStatus": "rejected",
+    "overageDisabledReason": "org_level_disabled_until",
+    "isUsingOverage": false,
+    "surpassedThreshold": 0.75,
+    "unifiedWindows": {
+     "seven_day": {
+      "utilization": 0.81,
+      "resetsAt": 1798491600,
+      "status": "allowed_warning",
+      "surpassedThreshold": 0.75
+     }
+    },
+    "usageScopes": {
+     "others": {
+      "264d05e766ec": {
+       "utilization": 1,
+       "resets_at": 1798491600,
+       "at_limit": true
+      }
+     }
+    },
+    "overageEnabled": true
+   },
+   "uuid": "99600852-d9be-41fe-a721-d4a12a83e613",
+   "session_id": "b4e659f3-8586-4074-8458-bfcee0574ec3",
+   "written_at": "2026-12-24T22:19:57.691Z"
+  },
+  {
+   "type": "user",
+   "message": {
+    "role": "user",
+    "content": [
+     {
+      "tool_use_id": "toolu_01Qwqa45gjQ3FjU29fAij7Si",
+      "type": "tool_result",
+      "content": "(Bash completed with no output)",
+      "is_error": false
+     }
+    ]
+   },
+   "parent_tool_use_id": null,
+   "session_id": "b4e659f3-8586-4074-8458-bfcee0574ec3",
+   "uuid": "181ea9f5-80e5-4838-9929-f465482b9f94",
+   "timestamp": "2026-12-24T22:19:57.708Z",
+   "tool_use_result": {
+    "stdout": "",
+    "stderr": "",
+    "interrupted": false,
+    "isImage": false,
+    "noOutputExpected": false
+   },
+   "tool_result_meta": [
+    {
+     "id": "toolu_01Qwqa45gjQ3FjU29fAij7Si",
+     "permission_decision": {
+      "decision": "accept",
+      "source": "config",
+      "reason_type": "mode"
+     }
+    }
+   ]
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "model": "claude-haiku-5-5",
+    "id": "msg_011CiML1WPeNv7H4NaCB86gd",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+     {
+      "type": "text",
+      "text": "one"
+     }
+    ]
+   },
+   "parent_tool_use_id": null,
+   "session_id": "b4e659f3-8586-4074-8458-bfcee0574ec3",
+   "uuid": "5a36823e-9af5-4271-8301-1830a8b392e9",
+   "timestamp": "2026-12-24T22:19:58.124Z",
+   "request_id": "req_011CiML1WKvmWVjtJP9gsAQ6"
+  },
+  {
+   "duration_api_ms": 1295,
+   "stop_reason": "end_turn",
+   "session_id": "b4e659f3-8586-4074-8458-bfcee0574ec3",
+   "total_cost_usd": 0.0008721200000000001,
+   "permission_denials": [],
+   "terminal_reason": "completed",
+   "fast_mode_state": "off",
+   "fast_mode_disabled_reason": "sdk_opt_in_required",
+   "safety_stops": 0,
+   "is_error": false,
+   "num_turns": 2,
+   "subtype": "success",
+   "api_error_status": null,
+   "result": "one",
+   "ttft_ms": 972,
+   "type": "result",
+   "duration_ms": 1427,
+   "uuid": "86f09e1d-02cf-4b01-a202-dc991cbdaba8",
+   "ttft_stream_ms": 734,
+   "time_to_request_ms": 108,
+   "first_content_frame_ms": 734,
+   "queued_turn_count": 0,
+   "result_index": 0,
+   "credential_expires_at": "2027-01-19T16:43:54.998Z",
+   "written_at": "2026-12-24T22:19:58.134Z"
+  }
+ ],
+ "two": [
+  {
+   "type": "system",
+   "subtype": "init",
+   "cwd": "/tmp/claude-1000/-home-will-projects-google-quantum-ai-2026/40f1ab78-69d8-45ad-ae85-978187da70ad/scratchpad/rec2",
+   "session_id": "b4e659f3-8586-4074-8458-bfcee0574ec3",
+   "tools": [
+    "Bash"
+   ],
+   "model": "claude-haiku-5-5",
+   "permissionMode": "bypassPermissions"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "model": "claude-haiku-5-5",
+    "id": "msg_011CiML1YCnv8v1seQWxnDP8",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+     {
+      "type": "text",
+      "text": "two"
+     }
+    ]
+   },
+   "parent_tool_use_id": null,
+   "session_id": "b4e659f3-8586-4074-8458-bfcee0574ec3",
+   "uuid": "393a0d09-c955-45e0-ba2c-7e5027731628",
+   "timestamp": "2026-12-24T22:19:58.625Z",
+   "request_id": "req_011CiML1Y957zythGvtEoFbw"
+  },
+  {
+   "duration_api_ms": 1782,
+   "stop_reason": "end_turn",
+   "session_id": "b4e659f3-8586-4074-8458-bfcee0574ec3",
+   "total_cost_usd": 0.0009427400000000001,
+   "permission_denials": [],
+   "terminal_reason": "completed",
+   "fast_mode_state": "off",
+   "fast_mode_disabled_reason": "sdk_opt_in_required",
+   "safety_stops": 0,
+   "is_error": false,
+   "num_turns": 1,
+   "subtype": "success",
+   "api_error_status": null,
+   "result": "two",
+   "ttft_ms": 488,
+   "type": "result",
+   "duration_ms": 496,
+   "uuid": "a396f735-d251-46fd-b997-6bc4ac1db89c",
+   "ttft_stream_ms": 488,
+   "time_to_request_ms": 10,
+   "first_content_frame_ms": 488,
+   "queued_turn_count": 0,
+   "result_index": 1,
+   "credential_expires_at": "2027-01-19T16:43:54.998Z",
+   "written_at": "2026-12-24T22:19:58.633Z"
+  }
+ ],
+ "structured": [
+  {
+   "type": "system",
+   "subtype": "init",
+   "cwd": "/tmp/claude-1000/-home-will-projects-google-quantum-ai-2026/40f1ab78-69d8-45ad-ae85-978187da70ad/scratchpad/rec2",
+   "session_id": "24465d7f-e622-419c-ba7a-1f9a96ffa51f",
+   "tools": [
+    "StructuredOutput"
+   ],
+   "model": "claude-haiku-5-5",
+   "permissionMode": "bypassPermissions"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "model": "claude-haiku-5-5",
+    "id": "msg_011CiMK9G1Zgx3L9rJ2Zm5kM",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+     {
+      "type": "thinking",
+      "thinking": "",
+      "signature": "CAQS4wcKEAgkGAI4AUIIdGhpbmtpbmcSDO0F9q2wubK7hEdFChoM8Vz6UEJfp0+Ojs4EIjDeglv0NZVLxYFdWwImoME87/R/4UIh7FSm2Ii8ouPFMY3f1brQ1hoLG4llzWtCwM8qgAcP7jHOTQBb2FdzuuNsWlhSKwrWi4P8DNaspnyLTtj1Ap69X1TLAWuoTqYKax6Q5voDbpePyCSCcbg5/Hdq23DKOTGXsAfVDgexr50CR1iM4rhds5MBTmtnC5UppyWhwKWHzjaZMOSH4fgX+WDzbqYNCecV2+htygfNz7QLd9gu7sgBDyuZtVdI3HvjW5vzYtTC2Nk+xL8V1kLZ0SwUnlrRf3LskoRdKzg34X9MZ1DhO3/HD1Yc5TCVmcSck9xOc1aPJLHT6xGTMkc64IO7woLgLRyzRMJdVrZ7Sy4PNsv7IosqYCPiUdR2aO5uzw4+Yq8XEulkMr8rkMaD+EzEsTuQBT9yCFqgEaNpB+bOpMJyBO2GTlqwn8Rx9jWsooEomt5qnSOqOpEY4sELsXHGGuBU0MXnAy4sd/Pf9eZuko0088UZgDRsliDhNKHQtpv7JEwb680tIPh9WeR401jWzDHbm45gX2+LTNfnabZZeP/4y1BBL8YH+rZQHiVrp0nxEDdWjvUPQ7fh2K2vNEfGK5xg6ByRFk1yzNyNgT69aKLbq2FJBlU9Zn7fVNFXn2EKEQ+3upeGbDKlM8qkN6uuq1y7ousJP87wMegqCdvhssLYos9fDK+AuzzgBSxONSdzCvt4zZNfsIxB0l/S8/eMlxFKTGWE+QIzDR7RncaUo9sS304ha0BgMzfsIdvHcEKXMNHDSvSlqMgmuY2y0kG41RTGXx3JG6IdhAcaNAddZHGuxr7yNJQoq+AwzYDn7TaBJlZrIFk4uj0E+InHHrqa39+xkO36DrFm77cZEIvpnDORlbfTNkh1eXGcqfgpf27L1jIXJmA/oW2FQzKmCGANmNsZc7pJlPtHOm5kNB7cowAlcCFxfFK6rvxzsWzGLbTGaPvqhWGGeba/KN6MhA5ENmQpJmHo1JDztPYqFbkA/Z6woa9bZ2uETaG66cRp5nH8ziBX8JaQ/CUn2t3xZI+SQoVvE59g8c/AyKc6MosqO8K1rOi/5WlBj9vcokqScd0JnNHo1Hr8ZsODS4kqL5bykH1VV7jGM+nilQjzf9vv0nE2sa3i/1zm7eXn4OPYB+O8a19wB0pry4kar9aX8eUNM+gX0baN5q6cyLwQFL6/9/0pJJSE9OzvdlqzlufLuhgoF1HUJgIWVLLodopzOmRKi3MR3c2WtupqTvVlEyHkhtAThRgB"
+     }
+    ]
+   },
+   "parent_tool_use_id": null,
+   "session_id": "24465d7f-e622-419c-ba7a-1f9a96ffa51f",
+   "uuid": "d0da021e-0fb5-4900-84a6-c53e5c93fac0",
+   "timestamp": "2026-12-24T22:08:39.549Z",
+   "request_id": "req_011CiMK9Fxb9ent8zPnYPubW",
+   "thinking_duration_ms": 631,
+   "thinking_display": "updates"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "model": "claude-haiku-5-5",
+    "id": "msg_011CiMK9G1Zgx3L9rJ2Zm5kM",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+     {
+      "type": "tool_use",
+      "id": "toolu_01UH44FY3vumi4MdszALEAbt",
+      "name": "StructuredOutput",
+      "input": {
+       "word": "apple"
+      },
+      "caller": {
+       "type": "direct"
+      }
+     }
+    ]
+   },
+   "parent_tool_use_id": null,
+   "session_id": "24465d7f-e622-419c-ba7a-1f9a96ffa51f",
+   "uuid": "c623d6a1-c347-4407-8d0c-e1d7a0a1219e",
+   "timestamp": "2026-12-24T22:08:39.632Z",
+   "request_id": "req_011CiMK9Fxb9ent8zPnYPubW",
+   "wire_tool_inputs": {
+    "toolu_01UH44FY3vumi4MdszALEAbt": {
+     "word": "apple"
+    }
+   }
+  },
+  {
+   "type": "user",
+   "message": {
+    "role": "user",
+    "content": [
+     {
+      "tool_use_id": "toolu_01UH44FY3vumi4MdszALEAbt",
+      "type": "tool_result",
+      "content": "Structured output provided successfully"
+     }
+    ]
+   },
+   "parent_tool_use_id": null,
+   "session_id": "24465d7f-e622-419c-ba7a-1f9a96ffa51f",
+   "uuid": "1a2e16a3-5008-4930-aba8-6f291e893835",
+   "timestamp": "2026-12-24T22:08:39.638Z",
+   "tool_use_result": "Structured output provided successfully",
+   "tool_result_meta": [
+    {
+     "id": "toolu_01UH44FY3vumi4MdszALEAbt",
+     "permission_decision": {
+      "decision": "accept",
+      "source": "config",
+      "reason_type": "mode"
+     }
+    }
+   ]
+  },
+  {
+   "type": "rate_limit_event",
+   "rate_limit_info": {
+    "status": "allowed_warning",
+    "resetsAt": 1798491600,
+    "rateLimitType": "seven_day",
+    "utilization": 0.81,
+    "overageStatus": "rejected",
+    "overageDisabledReason": "org_level_disabled_until",
+    "isUsingOverage": false,
+    "surpassedThreshold": 0.75,
+    "unifiedWindows": {
+     "seven_day": {
+      "utilization": 0.81,
+      "resetsAt": 1798491600,
+      "status": "allowed_warning",
+      "surpassedThreshold": 0.75
+     }
+    },
+    "usageScopes": {
+     "others": {
+      "264d05e766ec": {
+       "utilization": 1,
+       "resets_at": 1798491600,
+       "at_limit": true
+      }
+     }
+    },
+    "overageEnabled": true
+   },
+   "uuid": "c9d1b571-0595-4d67-a46f-b8ee9d834a5d",
+   "session_id": "24465d7f-e622-419c-ba7a-1f9a96ffa51f",
+   "written_at": "2026-12-24T22:08:39.644Z"
+  },
+  {
+   "duration_api_ms": 3596,
+   "stop_reason": "tool_use",
+   "session_id": "24465d7f-e622-419c-ba7a-1f9a96ffa51f",
+   "total_cost_usd": 0.00086507,
+   "permission_denials": [],
+   "terminal_reason": "completed",
+   "fast_mode_state": "off",
+   "fast_mode_disabled_reason": "sdk_opt_in_required",
+   "safety_stops": 0,
+   "is_error": false,
+   "num_turns": 2,
+   "subtype": "success",
+   "api_error_status": null,
+   "result": "{\"word\":\"apple\"}",
+   "structured_output": {
+    "word": "apple"
+   },
+   "ttft_ms": 3832,
+   "type": "result",
+   "duration_ms": 3933,
+   "uuid": "8101d4a4-3319-4994-a714-51c0caf1f187",
+   "ttft_stream_ms": 3200,
+   "time_to_request_ms": 338,
+   "first_content_frame_ms": 3201,
+   "queued_turn_count": 0,
+   "result_index": 0,
+   "credential_expires_at": "2027-01-19T16:43:54.998Z",
+   "written_at": "2026-12-24T22:08:39.651Z"
+  }
+ ],
+ "not_logged_in": [
+  {
+   "type": "system",
+   "subtype": "init",
+   "cwd": "/tmp/claude-1000/-home-will-projects-google-quantum-ai-2026/40f1ab78-69d8-45ad-ae85-978187da70ad/scratchpad/rec2",
+   "session_id": "5fb68693-cdb5-4f75-81a3-251a484ee07a",
+   "tools": [],
+   "model": "claude-haiku-5-5",
+   "permissionMode": "default"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "model": "<synthetic>",
+    "id": "9f5daf24-9887-4ec4-8f01-60ca2e3d7aee",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+     {
+      "type": "text",
+      "text": "Not logged in · Please run /login"
+     }
+    ]
+   },
+   "parent_tool_use_id": null,
+   "session_id": "5fb68693-cdb5-4f75-81a3-251a484ee07a",
+   "uuid": "4a8e2ac8-bea0-43ff-a0a2-9abd7ec1457d",
+   "timestamp": "2026-12-24T22:10:12.816Z",
+   "error": "authentication_failed",
+   "is_api_error_message": true,
+   "api_error": "no_credential"
+  },
+  {
+   "duration_api_ms": 0,
+   "stop_reason": "stop_sequence",
+   "session_id": "5fb68693-cdb5-4f75-81a3-251a484ee07a",
+   "total_cost_usd": 0,
+   "permission_denials": [],
+   "terminal_reason": "api_error",
+   "fast_mode_state": "off",
+   "fast_mode_disabled_reason": "sdk_opt_in_required",
+   "safety_stops": 0,
+   "is_error": true,
+   "num_turns": 1,
+   "subtype": "success",
+   "api_error_status": null,
+   "api_error": "no_credential",
+   "result": "Not logged in · Please run /login",
+   "type": "result",
+   "duration_ms": 46,
+   "uuid": "8d84c219-42ac-408f-9230-7f1a7c220018",
+   "queued_turn_count": 0,
+   "result_index": 0,
+   "written_at": "2026-12-24T22:10:12.818Z"
+  }
+ ],
+ "usage_limit": [
+  {
+   "type": "system",
+   "subtype": "init",
+   "cwd": "/tmp/claude-1000/-home-will-projects-google-quantum-ai-2026/40f1ab78-69d8-45ad-ae85-978187da70ad/scratchpad/rec2",
+   "session_id": "5fb68693-cdb5-4f75-81a3-251a484ee07a",
+   "tools": [],
+   "model": "claude-haiku-5-5",
+   "permissionMode": "default"
+  },
+  {
+   "type": "rate_limit_event",
+   "rate_limit_info": {
+    "status": "rejected",
+    "resetsAt": 1798491600,
+    "rateLimitType": "seven_day",
+    "utilization": 1.0,
+    "overageStatus": "rejected",
+    "overageDisabledReason": "org_level_disabled_until",
+    "isUsingOverage": false,
+    "surpassedThreshold": 0.75,
+    "unifiedWindows": {
+     "seven_day": {
+      "utilization": 1.0,
+      "resetsAt": 1798491600,
+      "status": "rejected",
+      "surpassedThreshold": 0.75
+     }
+    },
+    "usageScopes": {
+     "others": {
+      "264d05e766ec": {
+       "utilization": 1,
+       "resets_at": 1798491600,
+       "at_limit": true
+      }
+     }
+    },
+    "overageEnabled": true
+   },
+   "uuid": "99600852-d9be-41fe-a721-d4a12a83e613",
+   "session_id": "b4e659f3-8586-4074-8458-bfcee0574ec3",
+   "written_at": "2026-12-24T22:19:57.691Z"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "model": "<synthetic>",
+    "id": "9f5daf24-9887-4ec4-8f01-60ca2e3d7aee",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+     {
+      "type": "text",
+      "text": "You've hit your weekly limit · resets Dec 29, 1am"
+     }
+    ]
+   },
+   "parent_tool_use_id": null,
+   "session_id": "5fb68693-cdb5-4f75-81a3-251a484ee07a",
+   "uuid": "4a8e2ac8-bea0-43ff-a0a2-9abd7ec1457d",
+   "timestamp": "2026-12-24T22:10:12.816Z",
+   "error": "rate_limit",
+   "is_api_error_message": true
+  },
+  {
+   "duration_api_ms": 0,
+   "stop_reason": "stop_sequence",
+   "session_id": "5fb68693-cdb5-4f75-81a3-251a484ee07a",
+   "total_cost_usd": 0,
+   "permission_denials": [],
+   "terminal_reason": "api_error",
+   "fast_mode_state": "off",
+   "fast_mode_disabled_reason": "sdk_opt_in_required",
+   "safety_stops": 0,
+   "is_error": true,
+   "num_turns": 1,
+   "subtype": "success",
+   "api_error_status": 429,
+   "result": "You've hit your weekly limit · resets Dec 29, 1am",
+   "type": "result",
+   "duration_ms": 46,
+   "uuid": "8d84c219-42ac-408f-9230-7f1a7c220018",
+   "queued_turn_count": 0,
+   "result_index": 0,
+   "written_at": "2026-12-24T22:10:12.818Z"
+  }
+ ]
+}
