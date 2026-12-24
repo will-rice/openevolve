@@ -83,6 +83,9 @@ def _create_model(model_cfg: LLMModelConfig) -> LLMInterface:
 # serves both
 ITERATION_KINDS = (None, "diff", "full_rewrite")
 
+# How an iteration picks its model among those that serve its kind (LLMConfig.model_selection)
+MODEL_SELECTIONS = ("weighted", "round_robin")
+
 
 class LLMEnsemble:
     """Ensemble of LLMs"""
@@ -110,6 +113,15 @@ class LLMEnsemble:
                     f"{model.name}'s iterations is {model.iterations!r}, not one of "
                     f"{ITERATION_KINDS}"
                 )
+
+        # Validated before the clients too; the configs share it (LLMConfig.model_selection)
+        self.model_selection = (
+            models_cfg[0].model_selection if models_cfg else None
+        ) or MODEL_SELECTIONS[0]
+        if self.model_selection not in MODEL_SELECTIONS:
+            raise ValueError(
+                f"llm.model_selection is {self.model_selection!r}, not one of {MODEL_SELECTIONS}"
+            )
 
         self.models = [_create_model(model_cfg) for model_cfg in models_cfg]
 
@@ -149,6 +161,9 @@ class LLMEnsemble:
         # When each model that met its usage limit may be drawn again, by index: its reset,
         # within its usage_limit_min_wait and usage_limit_probe (UsageLimitError)
         self.limited_until: Dict[int, datetime] = {}
+        # With round_robin selection, the index of the model each kind of iteration took
+        # last (sample_index)
+        self.last_index: Dict[Optional[str], int] = {}
 
     async def generate(self, prompt: str, **kwargs) -> str:
         """Generate text using a randomly selected model based on weights"""
@@ -298,9 +313,11 @@ class LLMEnsemble:
         return {**kwargs, "seed": int.from_bytes(digest[:4], "big") & 0x7FFFFFFF}
 
     def sample_index(self, iteration: Optional[str] = None) -> int:
-        """Index of a model sampled from the ensemble based on weights; given the kind of
-        `iteration` ("diff" or "full_rewrite"), among the models that serve it and are not
-        at their usage limit (limited_until; wait_for() waits for one)
+        """Index of a model sampled from the ensemble based on weights, or with round_robin
+        selection the next one after the model this kind of iteration took last, in the
+        order of the configs; given the kind of `iteration` ("diff" or "full_rewrite"),
+        among the models that serve it and are not at their usage limit (limited_until;
+        wait_for() waits for one), so a limited model's turn goes to the next
 
         Raises:
             ValueError: No model with a positive weight serves `iteration`, or every one
@@ -309,7 +326,16 @@ class LLMEnsemble:
         weights = self._free(iteration)
         if sum(weights) <= 0:
             raise ValueError(f"No model with a positive weight serves {iteration} iterations now")
-        index = self.random_state.choices(range(len(self.models)), weights=weights, k=1)[0]
+        if self.model_selection == "round_robin":
+            after = self.last_index.get(iteration, -1) + 1
+            index = next(
+                i % len(self.models)
+                for i in range(after, after + len(self.models))
+                if weights[i % len(self.models)] > 0
+            )
+            self.last_index[iteration] = index
+        else:
+            index = self.random_state.choices(range(len(self.models)), weights=weights, k=1)[0]
         self.last_model = self.models_cfg[index].name
         logger.info(f"Sampled model: {self.last_model}")
         return index

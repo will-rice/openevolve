@@ -1,22 +1,37 @@
 """The Claude Code CLI backend against a real process.
 
 Each test's model runs tests/fake_claude.py as its `claude`, which replays stream-json
-events recorded from claude 2.1.354 (tests/fake_claude_events.json).
+events recorded from claude 2.1.354 (tests/fake_claude_events.json). The run tests start
+`openevolve-run` itself, workers and all, with a codex model on the stand-in app-server
+beside it (tests/fake_codex_app_server.py).
 """
 
 import asyncio
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from pydantic import BaseModel
+from test_usage_limit import (
+    LOGGED_IN,
+    REWRITE,
+    codex,
+    iteration_errors,
+    limit_turn,
+    model,
+    reply_turn,
+    reset_message,
+    run,
+    turns,
+)
 
 from openevolve.config import Config, LLMModelConfig
 from openevolve.llm.agent_turn import TURN_PENDING_PROMPT
 from openevolve.llm.base import ProviderOutage, UsageLimitError
 from openevolve.llm.claude_code import HISTORY_HEADINGS, ClaudeCodeLLM
+from openevolve.llm.ensemble import LLMEnsemble
 
 FAKE = Path(__file__).parent / "fake_claude.py"
 # The recorded rate_limit_event's resetsAt (Unix seconds), which usage_limit rejects at
@@ -253,3 +268,113 @@ def test_structured_output_takes_the_claude_code_provider():
         }
     )
     assert config.llm.models[0].structured_output
+
+
+def ensemble(tmp_path, selection, weights=(1.0, 1.0)):
+    """Two full_rewrite claude models and a diff one, picking by `selection`"""
+    return LLMEnsemble(
+        [
+            LLMModelConfig(
+                name=name,
+                provider="claude_code",
+                claude_bin=str(tmp_path / "claude"),
+                iterations=iterations,
+                weight=weight,
+                model_selection=selection,
+            )
+            for name, iterations, weight in [
+                ("a", "full_rewrite", weights[0]),
+                ("b", "full_rewrite", weights[1]),
+                ("diff", "diff", 1.0),
+            ]
+        ]
+    )
+
+
+def test_round_robin_takes_each_model_of_a_kind_in_turn(tmp_path):
+    models = ensemble(tmp_path, "round_robin")
+
+    picks = [models.sample_index(kind) for kind in ["full_rewrite", "diff"] * 3]
+
+    assert picks == [0, 2, 1, 2, 0, 2]
+
+
+def test_round_robin_passes_a_limited_model_and_a_zero_weight(tmp_path):
+    models = ensemble(tmp_path, "round_robin")
+    models.limited_until[1] = datetime.now(timezone.utc) + timedelta(days=1)
+    assert [models.sample_index("full_rewrite") for _ in range(3)] == [0, 0, 0]
+
+    unweighted = ensemble(tmp_path, "round_robin", weights=(0.0, 1.0))
+    assert [unweighted.sample_index("full_rewrite") for _ in range(3)] == [1, 1, 1]
+
+
+def test_an_unknown_model_selection_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="model_selection"):
+        ensemble(tmp_path, "first")
+
+
+def claude_model(claude_bin):
+    return {
+        "name": "opus",
+        "provider": "claude_code",
+        "claude_bin": str(claude_bin),
+        "iterations": "full_rewrite",
+    }
+
+
+def rewrites(n):
+    """Each turn a rewrite of its own, so none is the parent it rewrites"""
+    return [REWRITE.replace("return 1", f"return {k}") for k in range(1, n + 1)]
+
+
+def test_a_run_alternates_rewrites_between_codex_and_claude(tmp_path):
+    """llm.model_selection round_robin: codex, claude, codex, claude"""
+    codex_bin, codex_log = codex(
+        tmp_path, "codex", LOGGED_IN, [reply_turn(text) for text in rewrites(4)[::2]]
+    )
+    claude_bin, claude_log = claude(
+        tmp_path, [{"events": ["two"], "result": text} for text in rewrites(4)[1::2]]
+    )
+    models = [model("gpt-6.2-sol", codex_bin, "full_rewrite"), claude_model(claude_bin)]
+
+    result, log_text = run(tmp_path, models, 4, model_selection="round_robin")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert iteration_errors(log_text) == []
+    started = sorted(
+        [(time, "codex") for time in turns(codex_log)]
+        + [(entry["started"], "claude") for entry in messages(claude_log)]
+    )
+    assert [backend for _, backend in started] == ["codex", "claude", "codex", "claude"]
+
+
+def test_a_claude_usage_limit_sends_its_rewrites_to_codex(tmp_path):
+    """Claude at its limit until its named reset: the next rewrites are codex's"""
+    codex_bin, codex_log = codex(tmp_path, "codex", LOGGED_IN, [reply_turn(t) for t in rewrites(3)])
+    claude_bin, claude_log = claude(tmp_path, [{"events": ["usage_limit"]}])
+    models = [claude_model(claude_bin), model("gpt-6.2-sol", codex_bin, "full_rewrite")]
+
+    result, log_text = run(tmp_path, models, 3, model_selection="round_robin")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert iteration_errors(log_text) == []
+    assert len(messages(claude_log)) == 1
+    assert len(turns(codex_log)) == 3
+
+
+def test_a_codex_usage_limit_sends_its_rewrites_to_claude(tmp_path):
+    tomorrow = datetime.now().astimezone() + timedelta(days=1)
+    codex_bin, codex_log = codex(
+        tmp_path, "codex", LOGGED_IN, [limit_turn(reset_message(tomorrow))]
+    )
+    claude_bin, claude_log = claude(
+        tmp_path, [{"events": ["two"], "result": text} for text in rewrites(3)]
+    )
+    models = [model("gpt-6.2-sol", codex_bin, "full_rewrite"), claude_model(claude_bin)]
+
+    result, log_text = run(tmp_path, models, 3, model_selection="round_robin")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert iteration_errors(log_text) == []
+    assert len(turns(codex_log)) == 1
+    assert len(messages(claude_log)) == 3

@@ -133,6 +133,8 @@ class LLMModelConfig:
     # move earlier, and bought credits end a limit before it
     usage_limit_min_wait: Optional[float] = None
     usage_limit_probe: Optional[float] = None
+    # How an iteration picks among the models that serve its kind (LLMConfig.model_selection)
+    model_selection: Optional[str] = None
 
     # Manual mode (human-in-the-loop)
     manual_mode: Optional[bool] = None
@@ -199,6 +201,12 @@ class LLMConfig(LLMModelConfig):
     # waited at most between probes of codex's usage limit
     usage_limit_min_wait: float = 60
     usage_limit_probe: float = 1800
+
+    # How an iteration picks among the models that serve its kind and are not at their
+    # usage limit: "weighted" draws one by weight; "round_robin" takes each in turn, in
+    # the order of `models`, per kind and worker process, ignoring the weights but for
+    # leaving out a model whose weight is 0
+    model_selection: str = "weighted"
 
     def __post_init__(self):
         """Post-initialization to set up model configurations"""
@@ -268,6 +276,7 @@ class LLMConfig(LLMModelConfig):
             "structured_output": self.structured_output,
             "usage_limit_min_wait": self.usage_limit_min_wait,
             "usage_limit_probe": self.usage_limit_probe,
+            "model_selection": self.model_selection,
         }
         self.update_model_params(shared_config)
 
@@ -331,6 +340,7 @@ class LLMConfig(LLMModelConfig):
             "structured_output": self.structured_output,
             "usage_limit_min_wait": self.usage_limit_min_wait,
             "usage_limit_probe": self.usage_limit_probe,
+            "model_selection": self.model_selection,
         }
         self.update_model_params(shared_config)
 
