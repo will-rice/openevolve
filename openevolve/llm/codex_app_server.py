@@ -35,8 +35,9 @@ Notes:
   and shuts it down again. Threads are non-interactive: tool approvals are set
   to "never" and the workspace sandbox to read-only, so the model can answer
   but not mutate the tree while generating a response. `sandbox: workspace-write`
-  lets a turn write under its cwd alone (no network, no temporary directories),
-  for tools that need a writable directory, such as `uv run`'s cache.
+  lets a turn write under its cwd alone (no temporary directories), for tools that
+  need a writable directory, such as `uv run`'s cache. `network_access: true` lets a
+  turn's commands reach the network in either mode (the policy's networkAccess).
 - The turn options (`turn_directory`, `turn_program`, `turn_pending`) are
   AgentTurnLLM's (llm/agent_turn.py), shared with the claude_code provider: a reply
   sent while pending work runs starts a new turn of the thread.
@@ -67,12 +68,12 @@ VALID_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 # Each thread/start sandbox mode and its turn's sandboxPolicy (`codex app-server
 # generate-json-schema`: SandboxMode, ReadOnly- and WorkspaceWriteSandboxPolicy).
 # workspace-write leaves out $TMPDIR and /tmp, so the cwd is the only writable root.
+# Each turn adds networkAccess, the model's network_access.
 SANDBOX_POLICIES = {
-    "read-only": {"type": "readOnly", "networkAccess": False},
+    "read-only": {"type": "readOnly"},
     "workspace-write": {
         "type": "workspaceWrite",
         "writableRoots": [],
-        "networkAccess": False,
         "excludeTmpdirEnvVar": True,
         "excludeSlashTmp": True,
     },
@@ -172,6 +173,10 @@ class CodexAppServerLLM(AgentTurnLLM):
                 f"Invalid sandbox: {self.sandbox}. "
                 f"Expected one of {', '.join(SANDBOX_POLICIES)}"
             )
+        # Whether the sandbox lets the turn's commands reach the network: each policy's
+        # networkAccess (SANDBOX_POLICIES), which a turn's sandboxPolicy sets over the
+        # config's sandbox_workspace_write.network_access
+        self.network_access = bool(_cfg_value(model_cfg, "network_access", False))
         self.codex_bin = _cfg_value(model_cfg, "codex_bin", "codex")
         self._validate_effort(self.reasoning_effort)
         logger.info(f"Initialized CodexAppServerLLM with model: {self.model}")
@@ -236,7 +241,10 @@ class CodexAppServerLLM(AgentTurnLLM):
             turn_params: Dict[str, Any] = {
                 "threadId": thread_id,
                 "input": [{"type": "text", "text": prompt}],
-                "sandboxPolicy": SANDBOX_POLICIES[self.sandbox],
+                "sandboxPolicy": {
+                    **SANDBOX_POLICIES[self.sandbox],
+                    "networkAccess": self.network_access,
+                },
             }
             if effort is not None:
                 turn_params["effort"] = effort
