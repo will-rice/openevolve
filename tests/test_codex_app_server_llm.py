@@ -273,6 +273,7 @@ def _make_cfg(**overrides):
         "reasoning_effort": None,
         "cwd": None,
         "sandbox": None,
+        "network_access": None,
         "turn_directory": None,
         "turn_program": None,
         "turn_pending": None,
@@ -446,6 +447,14 @@ class TestGenerationProtocol(unittest.TestCase):
                 "excludeSlashTmp": True,
             },
         )
+
+    def test_network_access_lets_the_turns_commands_reach_the_network(self):
+        _, fake, _ = run_generate(
+            cfg_overrides={"sandbox": "workspace-write", "network_access": True}
+        )
+        turn = next(p for m, p in fake.requests if m == "turn/start")
+        self.assertIs(turn["sandboxPolicy"]["networkAccess"], True)
+        self.assertEqual(turn["sandboxPolicy"]["type"], "workspaceWrite")
 
     def test_each_turn_runs_in_a_new_directory_with_the_links(self):
         with tempfile.TemporaryDirectory() as base:

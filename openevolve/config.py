@@ -105,6 +105,9 @@ class LLMModelConfig:
     claude_bin: Optional[str] = None
     cwd: Optional[str] = None
     sandbox: Optional[str] = None
+    # Codex app-server: let the sandbox's commands reach the network (the turn's
+    # sandboxPolicy networkAccess; default false)
+    network_access: Optional[bool] = None
     # Codex app-server and Claude Code (llm/agent_turn.py): run each turn in a new
     # temporary directory under `cwd` (or the process's), holding a link to each of its
     # symbolic links and removed after the turn, so no turn sees what another wrote
