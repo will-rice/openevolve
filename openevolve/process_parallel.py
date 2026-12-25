@@ -725,6 +725,11 @@ def _run_iteration(
             # Check for None response
             if llm_response is None:
                 return _reject(error="LLM returned None response")
+            # Credited to the model that answered too, when another than the one drawn did
+            answered = _worker_llm_ensemble.last_answered_by
+            model_name = _worker_llm_ensemble.models_cfg[model_index].name
+            if answered and answered != [model_name]:
+                model_name = f"{model_name} (answered by {', '.join(answered)})"
 
             # Parse response based on evolution mode
             child_code = None
@@ -1025,7 +1030,7 @@ def _run_iteration(
                 "token_usage": token_usage,
                 "evolution_mode": evolution_mode,
                 "editable_blocks": editable_blocks,
-                "llm_model": getattr(_worker_llm_ensemble, "last_model", None),
+                "llm_model": model_name,
             },
         )
 

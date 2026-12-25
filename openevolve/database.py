@@ -132,7 +132,8 @@ class Program:
     # This program's latest finished iterations as a parent, oldest first, at most
     # database.parent_attempts: each {"changes": what its program changed against this
     # one (code_utils.program_diff_summary), "outcome": how it ended, "model": the
-    # configured name of the model that made it}
+    # configured name of the model that made it, with the models that answered when
+    # others did ("claude-opus-5-6 (answered by claude-opus-5-5)")}
     # (ProgramDatabase.record_attempt, prompt.previous_attempts="parent")
     attempts: List[Dict[str, str]] = field(default_factory=list)
 
@@ -2722,7 +2723,8 @@ class ProgramDatabase:
             parent_id: ID of the iteration's parent; a parent the population has since
                 dropped keeps nothing
             attempt: {"changes": what its program changed against the parent, "outcome":
-                how it ended, "model": the configured name of the model that made it}
+                how it ended, "model": the configured name of the model that made it, with
+                the models that answered when others did}
         """
         parent = self.programs.get(parent_id)
         if parent is None:

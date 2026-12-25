@@ -66,6 +66,7 @@ class _WorkerTestBase(unittest.TestCase):
         llm.generate_with_context = AsyncMock(return_value=llm_response, side_effect=llm_error)
         llm.last_usage = usage
         llm.last_model = MODEL
+        llm.last_answered_by = None
         llm.sample_index.return_value = 0
         # The iteration runs in the mode it drew: no model is at its usage limit
         llm.wait_for.side_effect = lambda kinds: kinds[0]

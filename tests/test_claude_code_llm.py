@@ -437,3 +437,45 @@ def test_a_resumed_run_continues_the_round_robin(tmp_path):
 
     assert iteration_errors(run_log(tmp_path)) == []
     assert (len(turns(sol_log)), len(turns(other_log))) == (1, 1)
+
+
+def test_a_turn_another_model_answered_records_it(tmp_path, caplog):
+    """The safeguards stopped claude-opus-5-6 and Claude Code fell back: the turn names
+    claude-opus-5-5, the model whose output it returned, and not the one billed no output"""
+    claude_bin, _ = claude(tmp_path, [{"events": ["refusal_fallback"]}])
+    model = llm(claude_bin, name="claude-opus-5-6")
+
+    with caplog.at_level("INFO", logger="openevolve.llm.claude_code"):
+        assert asyncio.run(model.generate("p")) == "two"
+
+    assert model.last_answered_by == ["claude-opus-5-5"]
+    assert "claude turn on claude-opus-5-6 (answered by claude-opus-5-5)" in caplog.text
+
+
+def test_a_run_credits_a_child_to_the_model_that_answered(tmp_path):
+    """The attempt and the child name the configured model and the one that answered"""
+    claude_bin, _ = claude(
+        tmp_path, [{"events": ["refusal_fallback"], "result": text} for text in rewrites(1)]
+    )
+    models = [dict(claude_model(claude_bin), name="claude-opus-5-6")]
+    config_file(tmp_path, models, 1.0, 60, 1800)
+    config = json.loads((tmp_path / "config.yaml").read_text())
+    (tmp_path / "config.yaml").write_text(json.dumps({**config, "checkpoint_interval": 1}))
+
+    result = subprocess.run(
+        command(tmp_path, 1),
+        cwd=REPO_ROOT,
+        env=dict(os.environ, OPENAI_API_KEY="unused"),
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    programs = tmp_path / "out" / "checkpoints" / "checkpoint_1" / "programs"
+    (child,) = [
+        program
+        for program in (json.loads(path.read_text()) for path in programs.glob("*.json"))
+        if program["iteration_found"] == 1
+    ]
+    assert child["metadata"]["llm_model"] == "claude-opus-5-6 (answered by claude-opus-5-5)"

@@ -202,6 +202,7 @@ class _StructuredWorkerTestBase(_WorkerTestBase):
         llm.generate_with_context = AsyncMock()
         llm.last_usage = USAGE
         llm.last_model = MODEL
+        llm.last_answered_by = None
         llm.sample_index.return_value = 1
         # The iteration runs in the mode it drew: no model is at its usage limit
         llm.wait_for.side_effect = lambda kinds: kinds[0]

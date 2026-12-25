@@ -158,6 +158,9 @@ class LLMEnsemble:
         self._usage: Optional[Dict[str, Any]] = None
         # Configured name of the model sampled for the latest request
         self.last_model: Optional[str] = None
+        # The models that answered the latest call, when its model says (claude_code's
+        # last_answered_by)
+        self.last_answered_by: Optional[List[str]] = None
         # Set by reseed(); gives each iteration's requests their own seed
         self._iteration: Optional[int] = None
         # When each model that met its usage limit may be drawn again, by index: its reset,
@@ -316,10 +319,11 @@ class LLMEnsemble:
             time.sleep(max(0.0, (until - datetime.now(timezone.utc)).total_seconds()))
 
     def _record_usage(self, model: LLMInterface) -> None:
-        """Keep the usage `model` reported for the call it just answered, and the program
-        file its turn left (turn_program)"""
+        """Keep the usage `model` reported for the call it just answered, the program
+        file its turn left (turn_program) and the models that answered it"""
         self.last_usage = getattr(model, "last_usage", None)
         self.last_turn_program = getattr(model, "last_turn_program", None)
+        self.last_answered_by = getattr(model, "last_answered_by", None)
         if isinstance(self.last_usage, dict):
             self._usage = add_usage(self._usage, dict(self.last_usage, calls=1))
 

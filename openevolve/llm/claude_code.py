@@ -104,6 +104,9 @@ class ClaudeCodeLLM(AgentTurnLLM):
         super().__init__(model_cfg, "sonnet")
         self.claude_bin = _cfg_value(model_cfg, "claude_bin", "claude")
         self.max_budget_usd = getattr(model_cfg, "max_budget_usd", None)
+        # The models whose output the latest turn returned, from its result's modelUsage:
+        # Claude Code falls back to another model when the safeguards stop this one
+        self.last_answered_by: Optional[List[str]] = None
         self._validate_effort(self.reasoning_effort)
         logger.info(f"Initialized ClaudeCodeLLM with model: {self.model}")
 
@@ -198,9 +201,16 @@ class ClaudeCodeLLM(AgentTurnLLM):
                         raise RuntimeError(
                             f"Empty response from claude. stderr: {session.stderr_summary()}"
                         )
+                    # modelUsage also bills a request the safeguards stopped, with no output
+                    self.last_answered_by = [
+                        name
+                        for name, usage in event["modelUsage"].items()
+                        if usage["outputTokens"] > 0
+                    ]
                     logger.info(
-                        f"claude turn on {self.model} completed in {event['num_turns']} model "
-                        f"turns, {event['duration_ms'] / 1000:.0f} s"
+                        f"claude turn on {self.model} (answered by "
+                        f"{', '.join(self.last_answered_by)}) completed in {event['num_turns']} "
+                        f"model turns, {event['duration_ms'] / 1000:.0f} s"
                     )
                     return text, event["session_id"]
         finally:
