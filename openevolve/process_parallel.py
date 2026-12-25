@@ -1398,6 +1398,11 @@ class ProcessParallelController:
 
                 if result.attempt is not None:
                     self.database.record_attempt(result.parent_id, result.attempt)
+                # The iteration ran, whether or not its child joins the database: a stopped
+                # run saves checkpoint_<last_iteration> and resumes after it (controller.py)
+                self.database.last_iteration = max(
+                    self.database.last_iteration, completed_iteration
+                )
                 if result.error:
                     self.last_iteration_error = result.error
                     if result.error.startswith("Generated code exceeds maximum length"):
