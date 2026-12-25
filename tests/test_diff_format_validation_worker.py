@@ -401,11 +401,32 @@ class TestWorkerUnchangedMetrics(_WorkerTestBase):
             {
                 "role": "user",
                 "content": process_parallel_module.UNCHANGED_METRICS_RETRY_PROMPT.format(
+                    metrics="combined_score=0.5000",
+                    check="",
                     redo=process_parallel_module.CODE_CHECK_RETRY_DIFF.format(
                         changes_description=""
-                    )
+                    ),
                 ),
             },
+        )
+        self.assertIn(
+            "its metrics equal the parent's (combined_score=0.5000)", messages[2]["content"]
+        )
+
+    def test_a_turn_with_a_check_is_told_to_run_it_on_its_fix(self):
+        self.config.reject_unchanged_metrics = True
+        self.config.evaluation_retries = 1
+        self.models = [LLMModelConfig(name=MODEL, turn_check="uv run qcc-try program.py")]
+        self.evaluator.evaluate_program.side_effect = [
+            {"combined_score": 0.5},
+            {"combined_score": 1.0},
+        ]
+        self._run(FIXED_BLOCK, llm_error=[VALID_BLOCK, FIXED_BLOCK])
+        retry = self.llm.generate_with_context.await_args.kwargs["messages"][2]["content"]
+        self.assertIn(
+            "Run `uv run qcc-try program.py` on the fixed program before you reply: it shows "
+            "exactly what the evaluation will see.",
+            retry,
         )
 
     def test_equal_metrics_after_the_retry_are_rejected(self):
@@ -853,6 +874,7 @@ class TestWorkerEvaluationRetry(_WorkerTestBase):
                         {"stderr": TRACEBACK}
                     ),
                     keep=process_parallel_module.EVALUATION_RETRY_KEEP,
+                    check="",
                     redo=process_parallel_module.CODE_CHECK_RETRY_DIFF.format(
                         changes_description=""
                     ),
