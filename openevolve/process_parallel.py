@@ -1855,4 +1855,8 @@ class ProcessParallelController:
 
         except Exception as e:
             logger.error(f"Error submitting iteration {iteration}: {e}")
+            # A failed submit (a broken pool) would otherwise end the run as if its
+            # iterations were done
+            if not self.shutdown_event.is_set():
+                raise
             return None
