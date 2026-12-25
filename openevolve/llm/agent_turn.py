@@ -11,6 +11,9 @@ AgentTurnLLM holds a turn's options and runs each request through them, with ret
 - `turn_program: <name>` also writes each request's program (the worker's parent, or the
   child a rewrite's retry fixes, kwargs["program"]) there under that name, and reads it
   back when the turn ends (`last_turn_program`): a full rewrite's program is that file.
+- `turn_parent: <name>`, with turn_program, also writes the iteration's parent
+  (kwargs["parent"]) there under that name, read-only, on every request, a retry's too,
+  whose program is the child it fixes.
 - `turn_pending: <glob>` with `turn_pending_done: <suffix>` names work a turn starts that
   it must wait for (files under its directory, each done when the file with that suffix
   is beside it): the turn's deadline waits while any is pending, and a reply sent while
@@ -197,6 +200,9 @@ class AgentTurnLLM(LLMInterface):
         self.cwd = getattr(model_cfg, "cwd", None)
         self.turn_directory = bool(_cfg_value(model_cfg, "turn_directory", False))
         self.turn_program = getattr(model_cfg, "turn_program", None)
+        self.turn_parent = getattr(model_cfg, "turn_parent", None)
+        if self.turn_parent is not None and self.turn_program is None:
+            raise ValueError("turn_parent goes beside turn_program's file: set turn_program")
         # Work the turn starts that it must wait for: files matching turn_pending under the
         # turn's directory, each done when the file with suffix turn_pending_done is beside it
         self.turn_pending = getattr(model_cfg, "turn_pending", None)
@@ -324,6 +330,10 @@ class AgentTurnLLM(LLMInterface):
         program = kwargs.get("program")
         if self.turn_program is not None and program is None:
             raise ValueError("turn_program needs the request's program (kwargs['program'])")
+        # The iteration's parent, which turn_parent writes beside the program
+        parent = kwargs.get("parent")
+        if self.turn_parent is not None and parent is None:
+            raise ValueError("turn_parent needs the iteration's parent (kwargs['parent'])")
         retries = kwargs.get("retries", self.retries)
         retry_delay = kwargs.get("retry_delay", self.retry_delay)
 
@@ -334,7 +344,14 @@ class AgentTurnLLM(LLMInterface):
                     loop.run_in_executor(
                         None,
                         lambda: self._turn(
-                            prompt, timeout, output_schema, history, effort, program, session
+                            prompt,
+                            timeout,
+                            output_schema,
+                            history,
+                            effort,
+                            program,
+                            parent,
+                            session,
                         ),
                     ),
                     # With turn_pending, the turn's own deadline waits for its pending work
@@ -378,6 +395,7 @@ class AgentTurnLLM(LLMInterface):
         history: List[tuple],
         effort: Optional[str],
         program: Optional[str],
+        parent: Optional[str],
         session: Optional[AgentSession],
     ) -> Tuple[str, str]:
         """The turn in its directory, the session's or else a new one (turn_directory),
@@ -389,6 +407,12 @@ class AgentTurnLLM(LLMInterface):
             # over what the turn before left
             if self.turn_program is not None:
                 (Path(cwd) / self.turn_program).write_text(program)
+            # The parent, read-only, over whatever the turn before left in its place
+            if self.turn_parent is not None:
+                parent_file = Path(cwd) / self.turn_parent
+                parent_file.unlink(missing_ok=True)
+                parent_file.write_text(parent)
+                parent_file.chmod(0o444)
             response, conversation = self._run_turn(
                 prompt,
                 timeout,

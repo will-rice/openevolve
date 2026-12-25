@@ -135,7 +135,9 @@ full rewrite's reply has no `code`: each turn's directory starts with the parent
 and the program is the file as the turn leaves it (`FileRewriteReply`), since a program of
 hundreds of thousands of characters is too long for a reply. A retry's turn, which continues
 the turn before it in the same directory, starts from the program it fixes; a diff's retry
-starts from the parent again, which its edits apply to.
+starts from the parent again, which its edits apply to. With `turn_parent: <name>`, every turn's
+directory also holds the iteration's parent, read-only, under that name, so a retry that
+starts from its child can still compare it with the parent.
 
 It requires the OpenAI, codex_app_server or claude_code provider, no `manual_mode`, and an endpoint that
 supports JSON-schema response formats.

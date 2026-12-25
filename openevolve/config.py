@@ -114,6 +114,10 @@ class LLMModelConfig:
     # (the worker's parent, or the child a rewrite's retry fixes) into the turn's
     # directory under this name
     turn_program: Optional[str] = None
+    # Codex app-server and Claude Code, with turn_program: also write the iteration's
+    # parent, on each of its requests, read-only into the turn's directory under this
+    # name, so a turn can compare what it builds with what its parent builds
+    turn_parent: Optional[str] = None
     # Codex app-server and Claude Code, with turn_directory: work a turn starts that it
     # must wait for, a glob under its directory, each done when the file with suffix
     # turn_pending_done is beside it; the turn's deadline waits for it, and a reply sent
