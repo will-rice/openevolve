@@ -2,6 +2,7 @@
 Utilities for code parsing, diffing, and manipulation
 """
 
+import difflib
 import re
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
@@ -391,6 +392,27 @@ def format_diff_summary(
             summary.append(f"Change {i+1}: Replace:\n{search_block}\nwith:\n{replace_block}")
 
     return "\n".join(summary)
+
+
+def program_diff_summary(
+    parent_code: str, child_code: str, max_line_len: int = 100, max_lines: int = 30
+) -> str:
+    """format_diff_summary of the hunks that turn `parent_code` into `child_code`: the
+    replaced and replacing lines of each, by difflib, whatever made the child (edits, a
+    rewrite or a turn's file); "" when the two are the same"""
+    parent_lines = parent_code.splitlines()
+    child_lines = child_code.splitlines()
+    return format_diff_summary(
+        [
+            ("\n".join(parent_lines[i1:i2]), "\n".join(child_lines[j1:j2]))
+            for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
+                None, parent_lines, child_lines, autojunk=False
+            ).get_opcodes()
+            if tag != "equal"
+        ],
+        max_line_len=max_line_len,
+        max_lines=max_lines,
+    )
 
 
 def calculate_edit_distance(code1: str, code2: str) -> int:

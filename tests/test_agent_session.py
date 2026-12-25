@@ -17,7 +17,7 @@ import pytest
 from test_claude_code_llm import claude, messages
 from test_usage_limit import LOGGED_IN, REPO_ROOT, REWRITE, SEED, codex, reply_turn
 
-from openevolve.config import LLMModelConfig
+from openevolve.config import Config, LLMModelConfig
 from openevolve.llm.agent_turn import TURN_CHECK_PROMPT
 from openevolve.llm.claude_code import ClaudeCodeLLM
 from openevolve.llm.codex_app_server import CodexAppServerLLM
@@ -329,9 +329,10 @@ def claude_model(claude_bin, base, **turn_options):
     }
 
 
-def run_iteration(tmp_path, model, **options):
-    """One iteration of `openevolve-run` on `model`, a rewrite unless `options`, top-level
-    config keys, say otherwise, and its output directory"""
+def run_iteration(tmp_path, model, returncode=0, iterations=1, **options):
+    """`iterations` iterations of `openevolve-run` on `model`, rewrites unless `options`,
+    top-level config keys, say otherwise, and its output directory; the run exits with
+    `returncode`, 1 when no iteration made a child"""
     (tmp_path / "seed.py").write_text(SEED)
     (tmp_path / "evaluator.py").write_text(EVALUATOR)
     config = {
@@ -355,7 +356,7 @@ def run_iteration(tmp_path, model, **options):
             str(tmp_path / "seed.py"),
             str(tmp_path / "evaluator.py"),
             *("--config", str(tmp_path / "config.yaml")),
-            *("--iterations", "1", "--output", str(tmp_path / "out")),
+            *("--iterations", str(iterations), "--output", str(tmp_path / "out")),
         ],
         cwd=REPO_ROOT,
         env=dict(os.environ, OPENAI_API_KEY="unused"),
@@ -364,7 +365,7 @@ def run_iteration(tmp_path, model, **options):
         timeout=300,
     )
 
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == returncode, result.stdout + result.stderr
     return tmp_path / "out"
 
 
@@ -505,3 +506,189 @@ def test_a_diff_file_changed_outside_its_blocks_is_sent_back_not_reverted(tmp_pa
     assert "program.py now holds the program your previous reply produced" in second["text"]
     assert (base / "sent_back.py").read_text() == outside
     assert (out / "best" / "best_program.py").read_text() == CHANGED
+
+
+# qcc's turn_unchanged message, and a program that evaluates as SEED does though its code
+# differs, as a refit that keeps the parent's cost does
+UNCHANGED = "A reply that keeps the parent's cost is discarded. Make a change that moves the cost."
+TIE = SEED + "# a refit\n"
+
+
+def test_a_claude_reply_that_keeps_the_parent_is_sent_back_once(tmp_path):
+    """A turn that leaves program.py as its parent is not rejected at once: with
+    turn_unchanged, the same session gets that message, spending no retry, and the
+    program.py its next reply leaves is the one evaluated"""
+    base = workspace(tmp_path)
+    claude_bin, log = claude(
+        tmp_path,
+        [
+            {"events": ["structured"], "structured_output": {"explanation": "At its floor."}},
+            {
+                "events": ["structured"],
+                "shell": f"printf %s {shlex.quote(CHANGED)} > program.py",
+                "structured_output": {"explanation": "Return 2."},
+            },
+        ],
+    )
+
+    out = run_iteration(
+        tmp_path,
+        claude_model(
+            claude_bin,
+            base,
+            turn_program="program.py",
+            structured_output=True,
+            turn_unchanged=UNCHANGED,
+        ),
+        **DIFF,
+    )
+
+    first, second = messages(log)
+    assert "--resume" in second["argv"]
+    assert second["cwd"] == first["cwd"]
+    assert second["text"].startswith(UNCHANGED)
+    assert "program.py now holds the program your previous reply produced" in second["text"]
+    assert (out / "best" / "best_program.py").read_text() == CHANGED
+
+
+def test_a_codex_reply_that_ties_its_parent_is_sent_back_once(tmp_path):
+    """A turn whose program evaluates exactly as its parent (reject_unchanged_metrics)
+    gets turn_unchanged in the same thread, not the evaluation retry it has none of"""
+    base = workspace(tmp_path)
+    codex_bin, log = codex(
+        tmp_path,
+        "codex",
+        LOGGED_IN,
+        [
+            {
+                "shell": f"printf %s {shlex.quote(TIE)} > program.py",
+                "notifications": reply_turn(json.dumps({"explanation": "No change lowers it."})),
+            },
+            {
+                "shell": f"printf %s {shlex.quote(CHANGED)} > program.py",
+                "notifications": reply_turn(json.dumps({"explanation": "Return 2."})),
+            },
+        ],
+    )
+    model = {
+        "name": "gpt-6.2-sol",
+        "provider": "codex_app_server",
+        "codex_bin": str(codex_bin),
+        "cwd": str(base),
+        "turn_directory": True,
+        "turn_program": "program.py",
+        "structured_output": True,
+        "turn_unchanged": UNCHANGED,
+    }
+
+    out = run_iteration(tmp_path, model, **DIFF)
+
+    first, second = turns(log)
+    assert second["threadId"] == first["threadId"] == THREAD_ID
+    assert second["text"].startswith(UNCHANGED)
+    assert (out / "best" / "best_program.py").read_text() == CHANGED
+
+
+def test_a_reply_that_keeps_the_parent_is_sent_back_only_once(tmp_path):
+    """A second reply that keeps the parent's cost fails the iteration: the send-back
+    cannot loop, and it is the iteration's only one, whichever way the parent was kept"""
+    base = workspace(tmp_path)
+    claude_bin, log = claude(
+        tmp_path,
+        [
+            {"events": ["structured"], "structured_output": {"explanation": "Unchanged."}},
+            {
+                "events": ["structured"],
+                "shell": f"printf %s {shlex.quote(TIE)} > program.py",
+                "structured_output": {"explanation": "A refit."},
+            },
+            {"events": ["structured"], "structured_output": {"explanation": "Never asked."}},
+        ],
+    )
+
+    run_iteration(
+        tmp_path,
+        claude_model(
+            claude_bin,
+            base,
+            turn_program="program.py",
+            structured_output=True,
+            turn_unchanged=UNCHANGED,
+        ),
+        returncode=1,
+        **DIFF,
+    )
+
+    assert len(messages(log)) == 2
+
+
+def test_without_turn_unchanged_a_reply_that_keeps_the_parent_is_rejected_at_once(tmp_path):
+    base = workspace(tmp_path)
+    claude_bin, log = claude(
+        tmp_path,
+        [
+            {"events": ["structured"], "structured_output": {"explanation": "Unchanged."}},
+            {"events": ["structured"], "structured_output": {"explanation": "Never asked."}},
+        ],
+    )
+
+    run_iteration(
+        tmp_path,
+        claude_model(claude_bin, base, turn_program="program.py", structured_output=True),
+        returncode=1,
+        **DIFF,
+    )
+
+    assert len(messages(log)) == 1
+
+
+def test_turn_unchanged_needs_a_structured_turn_program():
+    """It judges the program a turn leaves in turn_program's file, which is a structured
+    iteration's program alone"""
+    for model in (
+        {"name": "deepseek", "structured_output": True, "turn_unchanged": UNCHANGED},
+        {
+            "name": "opus",
+            "provider": "claude_code",
+            "turn_directory": True,
+            "turn_program": "program.py",
+            "turn_unchanged": UNCHANGED,
+        },
+    ):
+        with pytest.raises(ValueError, match="turn_unchanged"):
+            Config.from_dict({"llm": {"models": [model]}})
+
+
+def test_an_attempt_shows_what_its_code_changed_not_what_its_reply_said(tmp_path):
+    """Previous Attempts shows an attempt's changes as the diff of its program against
+    the parent, never its reply's explanation: a turn's conclusion ("no change lowers
+    the cost") read by later turns stopped them trying (2026-12-25)"""
+    base = workspace(tmp_path)
+    claude_bin, log = claude(
+        tmp_path,
+        [
+            {
+                "events": ["structured"],
+                "shell": f"printf %s {shlex.quote(TIE)} > program.py",
+                "structured_output": {"explanation": "At its floor: no change lowers it."},
+            },
+            {
+                "events": ["structured"],
+                "shell": f"printf %s {shlex.quote(CHANGED)} > program.py",
+                "structured_output": {"explanation": "Return 2."},
+            },
+        ],
+    )
+
+    run_iteration(
+        tmp_path,
+        claude_model(claude_bin, base, turn_program="program.py", structured_output=True),
+        iterations=2,
+        prompt={"previous_attempts": "parent"},
+        **DIFF,
+    )
+
+    first, second = messages(log)
+    history = second["text"].partition("Previous Attempts")[2]
+    assert "# a refit" in history and "Evaluation is identical" in history
+    assert "floor" not in second["text"] and "lowers it" not in second["text"]

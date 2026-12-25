@@ -141,7 +141,11 @@ directory, starts from the program it fixes. With `enforce_evolve_blocks`, a dif
 changes code outside the EVOLVE-BLOCK regions it may change is sent back to the turn (a
 `code_check_retries` retry), not reverted. With `turn_parent: <name>`, every turn's
 directory also holds the iteration's parent, read-only, under that name, so a retry that
-starts from its child can still compare it with the parent.
+starts from its child can still compare it with the parent. With `turn_unchanged: <message>`,
+a reply that keeps its parent's cost, its file the parent's or (under
+`reject_unchanged_metrics`) its evaluation exactly the parent's, is sent back once an
+iteration, in the same conversation, with that message and what to send again; it spends
+neither `code_check_retries` nor `evaluation_retries`, and a second such reply is rejected.
 
 It requires the OpenAI, codex_app_server or claude_code provider, no `manual_mode`, and an endpoint that
 supports JSON-schema response formats.

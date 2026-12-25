@@ -121,7 +121,8 @@ class _StructuredReplyHandler(http.server.BaseHTTPRequestHandler):
 
 def test_a_rejected_attempt_reaches_the_next_prompt_from_its_parent(tmp_path):
     """A run end to end: the first child builds the parent's score and is rejected, and the
-    third iteration, from the same parent, shows that attempt's explanation and outcome. The
+    third iteration, from the same parent, shows what that attempt's program changed, not its
+    reply's explanation, and its outcome. The
     controller submits its first num_workers * 2 iterations from one snapshot, so the
     second iteration's prompt predates the first's result"""
     server = http.server.HTTPServer(("127.0.0.1", 0), _StructuredReplyHandler)
@@ -180,7 +181,8 @@ def test_a_rejected_attempt_reaches_the_next_prompt_from_its_parent(tmp_path):
     assert len(prompts) == 3, result.stdout + result.stderr
     assert "edit number 1" not in prompts[0]
     history = prompts[2].split("## Previous Attempts")[1].split("## Top Performing")[0]
-    assert "- Changes: edit number 1" in history
+    assert "- Changes: Change 1: 'return 0' to 'return 0  # 1'" in history
+    assert "edit number" not in history
     assert "- Outcome: Evaluation is identical to the parent's" in history
     # The checkpoint keeps which model made each attempt
     (checkpoint,) = (tmp_path / "out" / "checkpoints").glob("checkpoint_*")

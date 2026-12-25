@@ -3,7 +3,6 @@ Process-based parallel controller for true parallelism
 """
 
 import asyncio
-import difflib
 import logging
 import math
 import multiprocessing as mp
@@ -108,6 +107,15 @@ UNCHANGED_METRICS_RETRY_PROMPT = (
     "its metrics equal the parent's ({metrics}). Reply again, in the same format, to the first "
     "message, with a change that moves them. {check}{redo}"
 )
+# Sent, in the same conversation, once an iteration, after a turn_program reply that keeps
+# its parent's cost (the model's turn_unchanged, its message), in place of the evaluation
+# retry a tie would spend
+TURN_UNCHANGED_PROMPT = "{message}\n\nReply again, in the same format, to the first message. {redo}"
+
+# An attempt's changes (the parent's attempts) when its latest reply produced no program,
+# and when it produced the parent's own
+ATTEMPT_NO_PROGRAM = "No program: the reply's changes could not be applied"
+ATTEMPT_PARENT_PROGRAM = "No change: the program is the parent's"
 
 # The most characters of a failed child's reason its outcome gives (failed_outcome)
 FAILED_REASON_CHARS = 300
@@ -206,8 +214,8 @@ class SerializableResult:
     # unscoped; recorded on failures too, so outcomes can be compared per set
     editable_blocks: Optional[List[str]] = None
     # The iteration as its parent keeps it (ProgramDatabase.record_attempt) when
-    # prompt.previous_attempts is "parent" and a reply was parsed: {"changes": the latest
-    # reply's explanation, "outcome": how the iteration ended}
+    # prompt.previous_attempts is "parent" and a reply was parsed: {"changes": what the
+    # latest program changed against the parent, "outcome": how the iteration ended}
     attempt: Optional[Dict[str, str]] = None
 
 
@@ -524,8 +532,10 @@ def _run_iteration(
         llm_response = None
         token_usage = None
 
-        # The latest reply's explanation, for the parent's attempts (previous_attempts)
-        explanation = None
+        # Whether a reply was parsed, and the program the latest one produced (None until
+        # it produced one), for the parent's attempts (previous_attempts)
+        replied = False
+        child_code = None
         # The configured name of the model the iteration drew, which its attempt and its
         # child's metadata name, so each model's yield can be told apart
         model_name = _worker_llm_ensemble.models_cfg[model_index].name
@@ -533,9 +543,25 @@ def _run_iteration(
         def _attempt(outcome: str) -> Optional[Dict[str, str]]:
             """The iteration as its parent keeps it, None unless previous_attempts is
             "parent" and a reply was parsed (a request that failed tried no change)"""
-            if _worker_config.prompt.previous_attempts != "parent" or explanation is None:
+            if _worker_config.prompt.previous_attempts != "parent" or not replied:
                 return None
-            return {"changes": explanation, "outcome": outcome, "model": model_name}
+            from openevolve.utils.code_utils import program_diff_summary
+
+            # What its program changed, never its reply's explanation, whose conclusions
+            # ("no change lowers the cost") later turns read as known
+            if child_code is None:
+                changes = ATTEMPT_NO_PROGRAM
+            else:
+                changes = (
+                    program_diff_summary(
+                        parent.code,
+                        child_code,
+                        max_line_len=_worker_config.prompt.diff_summary_max_line_len,
+                        max_lines=_worker_config.prompt.diff_summary_max_lines,
+                    )
+                    or ATTEMPT_PARENT_PROGRAM
+                )
+            return {"changes": changes, "outcome": outcome, "model": model_name}
 
         def _reject(error: str, outcome: Optional[str] = None) -> SerializableResult:
             """A failed iteration that still carries what the LLM was asked and answered
@@ -566,6 +592,9 @@ def _run_iteration(
         # the program evaluated is the one the turn could test
         turn_program = _worker_llm_ensemble.models_cfg[model_index].turn_program
         file_program = structured_output and turn_program is not None
+        # A file program's reply that keeps the parent's cost is sent back once with this
+        # message (turn_unchanged, which config validation keeps to file programs)
+        turn_unchanged = _worker_llm_ensemble.models_cfg[model_index].turn_unchanged
         # What a retry (failed code check or evaluation) asks the model to send again
         changes_description = (
             CODE_CHECK_RETRY_CHANGES_DESCRIPTION
@@ -592,6 +621,10 @@ def _run_iteration(
         messages = [{"role": "user", "content": prompt["user"]}]
         checks_failed = 0
         evaluations_failed = 0
+        # Whether a reply that kept the parent's cost was sent back (turn_unchanged), and
+        # whether the latest one kept it and may be
+        unchanged_sent_back = False
+        send_back_unchanged = False
         while True:
             # Generate code modification (sync wrapper for async)
             try:
@@ -629,7 +662,7 @@ def _run_iteration(
                         )
                     )
                     llm_response = reply.model_dump_json()
-                    explanation = reply.explanation
+                    replied = True
                 else:
                     llm_response = _run_worker_async(
                         _worker_llm_ensemble.generate_with_context(
@@ -661,6 +694,7 @@ def _run_iteration(
                 return _reject(error="LLM returned None response")
 
             # Parse response based on evolution mode
+            child_code = None
             if file_program:
                 child_code = _worker_llm_ensemble.last_turn_program
                 if child_code is None:
@@ -668,29 +702,24 @@ def _run_iteration(
                 if not child_code:
                     return _reject(error=f"The turn left {turn_program} empty")
                 if child_code == parent.code:
-                    return _reject(
-                        error=(
-                            "Diff did not change the parent program"
-                            if diff_based
-                            else "Rewrite is identical to the parent program"
+                    send_back_unchanged = turn_unchanged is not None and not unchanged_sent_back
+                    if not send_back_unchanged:
+                        return _reject(
+                            error=(
+                                "Diff did not change the parent program"
+                                if diff_based
+                                else "Rewrite is identical to the parent program"
+                            )
                         )
-                    )
                 if _worker_config.prompt.programs_as_changes_description:
                     child_changes_desc = reply.changes_description
                 if diff_based:
-                    from openevolve.utils.code_utils import format_diff_summary
+                    from openevolve.utils.code_utils import program_diff_summary
 
                     # The turn's changes as the replaced and replacing lines of each hunk
-                    parent_lines = parent.code.splitlines()
-                    child_lines = child_code.splitlines()
-                    changes_summary = format_diff_summary(
-                        [
-                            ("\n".join(parent_lines[i1:i2]), "\n".join(child_lines[j1:j2]))
-                            for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
-                                None, parent_lines, child_lines, autojunk=False
-                            ).get_opcodes()
-                            if tag != "equal"
-                        ],
+                    changes_summary = program_diff_summary(
+                        parent.code,
+                        child_code,
                         max_line_len=_worker_config.prompt.diff_summary_max_line_len,
                         max_lines=_worker_config.prompt.diff_summary_max_lines,
                     )
@@ -780,10 +809,10 @@ def _run_iteration(
                 if not new_code:
                     return _reject(error=f"No valid code found in response")
 
-                if new_code == parent.code:
+                child_code = new_code
+                if child_code == parent.code:
                     return _reject(error="Rewrite is identical to the parent program")
 
-                child_code = new_code
                 changes_summary = "Full rewrite"
 
             # A reply problem the model can fix: asked again, as a failed code check is
@@ -846,9 +875,14 @@ def _run_iteration(
                 )
 
             check_messages = (
-                None if reply_problem is not None else _worker_evaluator.check_program(child_code)
+                None
+                if reply_problem is not None or send_back_unchanged
+                else _worker_evaluator.check_program(child_code)
             )
-            if reply_problem is not None or check_messages:
+            if send_back_unchanged:
+                # The parent's own program, sent back below: nothing to check or evaluate
+                pass
+            elif reply_problem is not None or check_messages:
                 if checks_failed == _worker_config.code_check_retries:
                     return _reject(error=reply_error or f"Code check failed: {check_messages}")
                 checks_failed += 1
@@ -881,35 +915,49 @@ def _run_iteration(
                     and _worker_config.reject_unchanged_metrics
                     and child_metrics == parent.metrics
                 )
-                if (
+                if unchanged and turn_unchanged is not None:
+                    # A tie is sent back once below, spending no evaluation retry
+                    if unchanged_sent_back:
+                        break
+                    send_back_unchanged = True
+                elif (
                     not (failed or unchanged)
                     or evaluations_failed == _worker_config.evaluation_retries
                 ):
                     break
-                evaluations_failed += 1
-                logger.info(
-                    f"Iteration {iteration}: "
-                    f"{'evaluation failed' if failed else 'evaluation is identical to the parent'}"
-                    f", asking the model again "
-                    f"({evaluations_failed}/{_worker_config.evaluation_retries})"
-                )
-                command = _worker_llm_ensemble.models_cfg[model_index].turn_check
-                check = TURN_CHECK.format(command=command) if command else ""
-                if unchanged:
-                    retry_message = UNCHANGED_METRICS_RETRY_PROMPT.format(
-                        metrics=format_metrics_safe(child_metrics), check=check, redo=redo
-                    )
-                elif artifacts:
-                    retry_message = EVALUATION_RETRY_PROMPT.format(
-                        error=_worker_prompt_sampler._render_artifacts(artifacts),
-                        keep=EVALUATION_RETRY_KEEP,
-                        check=check,
-                        redo=redo,
-                    )
                 else:
-                    retry_message = EVALUATION_RETRY_PROMPT_WITHOUT_ARTIFACTS.format(
-                        keep=EVALUATION_RETRY_KEEP, check=check, redo=redo
+                    evaluations_failed += 1
+                    logger.info(
+                        f"Iteration {iteration}: "
+                        f"{'evaluation failed' if failed else 'evaluation is identical to the parent'}"
+                        f", asking the model again "
+                        f"({evaluations_failed}/{_worker_config.evaluation_retries})"
                     )
+                    command = _worker_llm_ensemble.models_cfg[model_index].turn_check
+                    check = TURN_CHECK.format(command=command) if command else ""
+                    if unchanged:
+                        retry_message = UNCHANGED_METRICS_RETRY_PROMPT.format(
+                            metrics=format_metrics_safe(child_metrics), check=check, redo=redo
+                        )
+                    elif artifacts:
+                        retry_message = EVALUATION_RETRY_PROMPT.format(
+                            error=_worker_prompt_sampler._render_artifacts(artifacts),
+                            keep=EVALUATION_RETRY_KEEP,
+                            check=check,
+                            redo=redo,
+                        )
+                    else:
+                        retry_message = EVALUATION_RETRY_PROMPT_WITHOUT_ARTIFACTS.format(
+                            keep=EVALUATION_RETRY_KEEP, check=check, redo=redo
+                        )
+            if send_back_unchanged:
+                unchanged_sent_back = True
+                send_back_unchanged = False
+                logger.info(
+                    f"Iteration {iteration}: the reply keeps the parent's cost, asking the "
+                    "model again (turn_unchanged)"
+                )
+                retry_message = TURN_UNCHANGED_PROMPT.format(message=turn_unchanged, redo=redo)
             # The retry's turn starts from the program it fixes, not the parent
             if file_program:
                 request_kwargs["program"] = child_code

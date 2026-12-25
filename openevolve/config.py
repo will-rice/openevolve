@@ -129,6 +129,12 @@ class LLMModelConfig:
     # With turn_pending, whose work it starts: a reply from a session with none of that
     # work answered is sent back once to run it, spending no retry
     turn_check: Optional[str] = None
+    # Codex app-server and Claude Code, with turn_program and structured_output: the
+    # message a reply that keeps its parent's cost is sent back with, once an iteration,
+    # in the same conversation: its program the parent's, or, under
+    # reject_unchanged_metrics, evaluated exactly as the parent. It spends no retry; a
+    # second such reply is rejected
+    turn_unchanged: Optional[str] = None
 
     # The iterations this model serves: "diff" or "full_rewrite"; None serves both. An
     # iteration draws, by weight, among the models that serve its kind
@@ -374,10 +380,11 @@ class PromptConfig:
     num_top_programs: int = 3
     # What the "Previous Attempts" section shows: "top_programs", the island's top
     # num_top_programs (upstream), or "parent", the parent's own latest finished
-    # iterations (database.parent_attempts of them), each its reply's explanation and
-    # how it ended, kept or rejected, so a model drawing the parent again sees which
-    # edits were already tried from it. "parent" needs llm.structured_output on every
-    # model, since the explanation is a field of the structured reply.
+    # iterations (database.parent_attempts of them), each what its program changed
+    # against the parent (never its reply's explanation) and how it ended, kept or
+    # rejected, so a model drawing the parent again sees which edits were already tried
+    # from it. "parent" needs llm.structured_output on every model: an attempt is
+    # recorded for a parsed structured reply.
     previous_attempts: str = "top_programs"
     num_diverse_programs: int = 2
 
@@ -615,8 +622,9 @@ class Config:
     code_check_retries: int = 1
     # The times a child whose evaluation failed (utils.metrics_utils.is_failed_evaluation)
     # is sent back to the same model with the evaluation's artifacts and re-evaluated, or,
-    # under reject_unchanged_metrics, one evaluated exactly as its parent; once they are
-    # spent, the child is kept or rejected as those settings say
+    # under reject_unchanged_metrics, one evaluated exactly as its parent (unless its model
+    # sets turn_unchanged); once they are spent, the child is kept or rejected as those
+    # settings say
     evaluation_retries: int = 0
     diff_pattern: str = r"<<<<<<< SEARCH\n(.*?)=======\n(.*?)>>>>>>> REPLACE"
 
@@ -729,8 +737,9 @@ class Config:
 
     def validate_evolution_mode(self) -> None:
         """Check that diff_based_evolution, full_rewrite_probability,
-        prompt.programs_as_changes_description, llm.structured_output and evolve_block_sets
-        agree, and that code_check_retries and evaluation_retries are non-negative counts"""
+        prompt.programs_as_changes_description, llm.structured_output, evolve_block_sets
+        and each model's turn_unchanged agree, and that code_check_retries and
+        evaluation_retries are non-negative counts"""
         for name in ("code_check_retries", "evaluation_retries"):
             retries = getattr(self, name)
             if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
@@ -779,10 +788,19 @@ class Config:
             )
         if self.prompt.previous_attempts == "parent" and (text_models or not self.llm.models):
             raise ValueError(
-                "prompt.previous_attempts='parent' shows each attempt's explanation, a field "
-                "of the structured reply, so it needs llm.structured_output=true on every "
+                "prompt.previous_attempts='parent' records an attempt for each parsed "
+                "structured reply, so it needs llm.structured_output=true on every "
                 f"model; models without it: {text_models}"
             )
+        for model in self.llm.models:
+            if model.turn_unchanged is not None and not (
+                model.structured_output and model.turn_program is not None
+            ):
+                raise ValueError(
+                    f"turn_unchanged judges the program a structured iteration takes from "
+                    f"turn_program's file: set structured_output and turn_program (model "
+                    f"{model.name!r})"
+                )
         structured_models = [model for model in self.llm.models if model.structured_output]
         for model in structured_models:
             if model.provider not in (None, "openai", "codex_app_server", "claude_code"):
