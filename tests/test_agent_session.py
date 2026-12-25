@@ -692,3 +692,32 @@ def test_an_attempt_shows_what_its_code_changed_not_what_its_reply_said(tmp_path
     history = second["text"].partition("Previous Attempts")[2]
     assert "# a refit" in history and "Evaluation is identical" in history
     assert "floor" not in second["text"] and "lowers it" not in second["text"]
+
+
+# A shell step that leaves another directory first, as a turn's `cd competition && uv run`
+# does, and records the cache path its tools would read
+SEEN_ENV = 'cd / && printf %s "$UV_CACHE_DIR" > "$OLDPWD/../seen_env"'
+
+
+def test_a_claude_turn_reads_turn_env_as_paths_in_its_own_directory(tmp_path):
+    """turn_env's relative paths reach the turn's tools resolved against its directory,
+    so a tool run after `cd` elsewhere still writes there"""
+    claude_bin, log = claude(tmp_path, [{"events": ["two"], "shell": SEEN_ENV}])
+    base = workspace(tmp_path)
+    model = claude_llm(claude_bin, base, turn_env={"UV_CACHE_DIR": ".uv-cache"})
+
+    asyncio.run(model.generate("p", program=PARENT))
+    (first,) = messages(log)
+    assert (base / "seen_env").read_text() == os.path.join(first["cwd"], ".uv-cache")
+
+
+def test_a_codex_turn_reads_turn_env_as_paths_in_its_own_directory(tmp_path):
+    codex_bin, log = codex(
+        tmp_path, "codex", LOGGED_IN, [{"shell": SEEN_ENV, "notifications": reply_turn("one")}]
+    )
+    base = workspace(tmp_path)
+    model = codex_llm(codex_bin, base, turn_env={"UV_CACHE_DIR": ".uv-cache"})
+
+    asyncio.run(model.generate("p", program=PARENT))
+    (first,) = turns(log)
+    assert (base / "seen_env").read_text() == os.path.join(first["cwd"], ".uv-cache")
