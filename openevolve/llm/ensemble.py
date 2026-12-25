@@ -163,9 +163,9 @@ class LLMEnsemble:
         # When each model that met its usage limit may be drawn again, by index: its reset,
         # within its usage_limit_min_wait and usage_limit_probe (UsageLimitError)
         self.limited_until: Dict[int, datetime] = {}
-        # With round_robin selection, the index of the model each kind of iteration took
-        # last (sample_index)
-        self.last_index: Dict[Optional[str], int] = {}
+        # With round_robin selection, how many models each kind of request took that were
+        # not given a turn (sample_index)
+        self.turns: Dict[Optional[str], int] = {}
         # The open conversation's agent sessions, closed with it (conversation())
         self._conversation: Optional[contextlib.ExitStack] = None
 
@@ -348,12 +348,14 @@ class LLMEnsemble:
         digest = hashlib.sha256(f"{seed}:{self._iteration}:request".encode()).digest()
         return {**kwargs, "seed": int.from_bytes(digest[:4], "big") & 0x7FFFFFFF}
 
-    def sample_index(self, iteration: Optional[str] = None) -> int:
+    def sample_index(self, iteration: Optional[str] = None, turn: Optional[int] = None) -> int:
         """Index of a model sampled from the ensemble based on weights, or with round_robin
-        selection the next one after the model this kind of iteration took last, in the
-        order of the configs; given the kind of `iteration` ("diff" or "full_rewrite"),
-        among the models that serve it and are not at their usage limit (limited_until;
-        wait_for() waits for one), so a limited model's turn goes to the next
+        selection the model whose turn it is among those with a positive weight that serve
+        this kind, in the order of the configs: the `turn`-th, counted round, or without a
+        turn the one after the model this process's last such request took; given the kind
+        of `iteration` ("diff" or "full_rewrite"), among the models that serve it and are not
+        at their usage limit (limited_until; wait_for() waits for one), so a limited model's
+        turn goes to the next
 
         Raises:
             ValueError: No model with a positive weight serves `iteration`, or every one
@@ -363,13 +365,19 @@ class LLMEnsemble:
         if sum(weights) <= 0:
             raise ValueError(f"No model with a positive weight serves {iteration} iterations now")
         if self.model_selection == "round_robin":
-            after = self.last_index.get(iteration, -1) + 1
+            if turn is None:
+                turn = self.turns.get(iteration, 0)
+                self.turns[iteration] = turn + 1
+            serving = [
+                index
+                for index, (model, weight) in enumerate(zip(self.models_cfg, self.weights))
+                if weight > 0 and (iteration is None or model.iterations in (None, iteration))
+            ]
             index = next(
-                i % len(self.models)
-                for i in range(after, after + len(self.models))
-                if weights[i % len(self.models)] > 0
+                serving[(turn + step) % len(serving)]
+                for step in range(len(serving))
+                if weights[serving[(turn + step) % len(serving)]] > 0
             )
-            self.last_index[iteration] = index
         else:
             index = self.random_state.choices(range(len(self.models)), weights=weights, k=1)[0]
         self.last_model = self.models_cfg[index].name

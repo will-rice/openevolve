@@ -164,8 +164,9 @@ llm:
 Each iteration draws its model by weight among those that serve its kind; a model without
 `iterations` serves both. An iteration whose kind no model serves is refused. With
 `llm.model_selection: round_robin` an iteration instead takes the next model of its kind
-after the one that kind took last, in the order of `models` (per worker process; a model of
-weight 0 is never taken), so two redesign models alternate.
+after the one that kind took last, in the order of `models` (counted over the run's earlier
+iterations of that kind, so a resumed run continues the rotation, which needs `random_seed`
+when both kinds are drawn; a model of weight 0 is never taken), so two redesign models alternate.
 A model at its usage limit (a codex app-server or Claude Code model, docs/llm-providers.md) is not drawn
 before its reset, within `llm.usage_limit_min_wait` (60 s) and `llm.usage_limit_probe`
 (1800 s). While every model of an iteration's kind is at its limit, the iteration runs in the

@@ -239,6 +239,26 @@ def _choose_evolution_mode(config: Config, iteration: int) -> str:
     return EVOLUTION_MODE_FULL_REWRITE if rng.random() < p else EVOLUTION_MODE_DIFF
 
 
+def _mode_turn(config: Config, iteration: int, evolution_mode: str) -> int:
+    """How many iterations from 1 to `iteration` - 1 drew `evolution_mode`
+    (_choose_evolution_mode): the turn round_robin model selection gives `iteration`, so the
+    rotation of each mode's models continues across a restart of the run
+
+    Raises:
+        ValueError: The draw is not reproducible: both modes drawn without random_seed
+    """
+    if (
+        config.random_seed is None
+        and config.diff_based_evolution
+        and 0 < config.full_rewrite_probability < 1
+    ):
+        raise ValueError(
+            "llm.model_selection round_robin with both modes drawn needs random_seed, so "
+            "each iteration's mode, and so its model's turn, is reproducible"
+        )
+    return sum(_choose_evolution_mode(config, i) == evolution_mode for i in range(1, iteration))
+
+
 def _iteration_rng(config: Config, iteration: int, purpose: str) -> random.Random:
     """A generator for one draw of an iteration, seeded from random_seed, the iteration and
     the purpose when random_seed is set, so the draw does not depend on which worker runs the
@@ -488,7 +508,14 @@ def _run_iteration(
 
         # The sampled model decides whether the prompt asks for a structured reply, and
         # may name its own user template
-        model_index = _worker_llm_ensemble.sample_index(evolution_mode)
+        model_index = _worker_llm_ensemble.sample_index(
+            evolution_mode,
+            (
+                _mode_turn(_worker_config, iteration, evolution_mode)
+                if _worker_llm_ensemble.model_selection == "round_robin"
+                else None
+            ),
+        )
         structured_output = _worker_llm_ensemble.models_cfg[model_index].structured_output
         user_template = _worker_llm_ensemble.models_cfg[model_index].user_template
 
