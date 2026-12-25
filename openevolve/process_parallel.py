@@ -3,7 +3,6 @@ Process-based parallel controller for true parallelism
 """
 
 import asyncio
-import difflib
 import logging
 import math
 import multiprocessing as mp
@@ -113,6 +112,11 @@ UNCHANGED_METRICS_RETRY_PROMPT = (
 # retry a tie would spend
 TURN_UNCHANGED_PROMPT = "{message}\n\nReply again, in the same format, to the first message. {redo}"
 
+# An attempt's changes (the parent's attempts) when its latest reply produced no program,
+# and when it produced the parent's own
+ATTEMPT_NO_PROGRAM = "No program: the reply's changes could not be applied"
+ATTEMPT_PARENT_PROGRAM = "No change: the program is the parent's"
+
 # The most characters of a failed child's reason its outcome gives (failed_outcome)
 FAILED_REASON_CHARS = 300
 
@@ -210,8 +214,8 @@ class SerializableResult:
     # unscoped; recorded on failures too, so outcomes can be compared per set
     editable_blocks: Optional[List[str]] = None
     # The iteration as its parent keeps it (ProgramDatabase.record_attempt) when
-    # prompt.previous_attempts is "parent" and a reply was parsed: {"changes": the latest
-    # reply's explanation, "outcome": how the iteration ended}
+    # prompt.previous_attempts is "parent" and a reply was parsed: {"changes": what the
+    # latest program changed against the parent, "outcome": how the iteration ended}
     attempt: Optional[Dict[str, str]] = None
 
 
@@ -528,8 +532,10 @@ def _run_iteration(
         llm_response = None
         token_usage = None
 
-        # The latest reply's explanation, for the parent's attempts (previous_attempts)
-        explanation = None
+        # Whether a reply was parsed, and the program the latest one produced (None until
+        # it produced one), for the parent's attempts (previous_attempts)
+        replied = False
+        child_code = None
         # The configured name of the model the iteration drew, which its attempt and its
         # child's metadata name, so each model's yield can be told apart
         model_name = _worker_llm_ensemble.models_cfg[model_index].name
@@ -537,9 +543,25 @@ def _run_iteration(
         def _attempt(outcome: str) -> Optional[Dict[str, str]]:
             """The iteration as its parent keeps it, None unless previous_attempts is
             "parent" and a reply was parsed (a request that failed tried no change)"""
-            if _worker_config.prompt.previous_attempts != "parent" or explanation is None:
+            if _worker_config.prompt.previous_attempts != "parent" or not replied:
                 return None
-            return {"changes": explanation, "outcome": outcome, "model": model_name}
+            from openevolve.utils.code_utils import program_diff_summary
+
+            # What its program changed, never its reply's explanation, whose conclusions
+            # ("no change lowers the cost") later turns read as known
+            if child_code is None:
+                changes = ATTEMPT_NO_PROGRAM
+            else:
+                changes = (
+                    program_diff_summary(
+                        parent.code,
+                        child_code,
+                        max_line_len=_worker_config.prompt.diff_summary_max_line_len,
+                        max_lines=_worker_config.prompt.diff_summary_max_lines,
+                    )
+                    or ATTEMPT_PARENT_PROGRAM
+                )
+            return {"changes": changes, "outcome": outcome, "model": model_name}
 
         def _reject(error: str, outcome: Optional[str] = None) -> SerializableResult:
             """A failed iteration that still carries what the LLM was asked and answered
@@ -640,7 +662,7 @@ def _run_iteration(
                         )
                     )
                     llm_response = reply.model_dump_json()
-                    explanation = reply.explanation
+                    replied = True
                 else:
                     llm_response = _run_worker_async(
                         _worker_llm_ensemble.generate_with_context(
@@ -672,6 +694,7 @@ def _run_iteration(
                 return _reject(error="LLM returned None response")
 
             # Parse response based on evolution mode
+            child_code = None
             if file_program:
                 child_code = _worker_llm_ensemble.last_turn_program
                 if child_code is None:
@@ -691,19 +714,12 @@ def _run_iteration(
                 if _worker_config.prompt.programs_as_changes_description:
                     child_changes_desc = reply.changes_description
                 if diff_based:
-                    from openevolve.utils.code_utils import format_diff_summary
+                    from openevolve.utils.code_utils import program_diff_summary
 
                     # The turn's changes as the replaced and replacing lines of each hunk
-                    parent_lines = parent.code.splitlines()
-                    child_lines = child_code.splitlines()
-                    changes_summary = format_diff_summary(
-                        [
-                            ("\n".join(parent_lines[i1:i2]), "\n".join(child_lines[j1:j2]))
-                            for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
-                                None, parent_lines, child_lines, autojunk=False
-                            ).get_opcodes()
-                            if tag != "equal"
-                        ],
+                    changes_summary = program_diff_summary(
+                        parent.code,
+                        child_code,
                         max_line_len=_worker_config.prompt.diff_summary_max_line_len,
                         max_lines=_worker_config.prompt.diff_summary_max_lines,
                     )
@@ -793,10 +809,10 @@ def _run_iteration(
                 if not new_code:
                     return _reject(error=f"No valid code found in response")
 
-                if new_code == parent.code:
+                child_code = new_code
+                if child_code == parent.code:
                     return _reject(error="Rewrite is identical to the parent program")
 
-                child_code = new_code
                 changes_summary = "Full rewrite"
 
             # A reply problem the model can fix: asked again, as a failed code check is

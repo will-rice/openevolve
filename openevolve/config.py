@@ -380,10 +380,11 @@ class PromptConfig:
     num_top_programs: int = 3
     # What the "Previous Attempts" section shows: "top_programs", the island's top
     # num_top_programs (upstream), or "parent", the parent's own latest finished
-    # iterations (database.parent_attempts of them), each its reply's explanation and
-    # how it ended, kept or rejected, so a model drawing the parent again sees which
-    # edits were already tried from it. "parent" needs llm.structured_output on every
-    # model, since the explanation is a field of the structured reply.
+    # iterations (database.parent_attempts of them), each what its program changed
+    # against the parent (never its reply's explanation) and how it ended, kept or
+    # rejected, so a model drawing the parent again sees which edits were already tried
+    # from it. "parent" needs llm.structured_output on every model: an attempt is
+    # recorded for a parsed structured reply.
     previous_attempts: str = "top_programs"
     num_diverse_programs: int = 2
 
@@ -787,8 +788,8 @@ class Config:
             )
         if self.prompt.previous_attempts == "parent" and (text_models or not self.llm.models):
             raise ValueError(
-                "prompt.previous_attempts='parent' shows each attempt's explanation, a field "
-                "of the structured reply, so it needs llm.structured_output=true on every "
+                "prompt.previous_attempts='parent' records an attempt for each parsed "
+                "structured reply, so it needs llm.structured_output=true on every "
                 f"model; models without it: {text_models}"
             )
         for model in self.llm.models:

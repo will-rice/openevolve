@@ -329,10 +329,10 @@ def claude_model(claude_bin, base, **turn_options):
     }
 
 
-def run_iteration(tmp_path, model, returncode=0, **options):
-    """One iteration of `openevolve-run` on `model`, a rewrite unless `options`, top-level
-    config keys, say otherwise, and its output directory; the run exits with `returncode`,
-    1 when the iteration made no child"""
+def run_iteration(tmp_path, model, returncode=0, iterations=1, **options):
+    """`iterations` iterations of `openevolve-run` on `model`, rewrites unless `options`,
+    top-level config keys, say otherwise, and its output directory; the run exits with
+    `returncode`, 1 when no iteration made a child"""
     (tmp_path / "seed.py").write_text(SEED)
     (tmp_path / "evaluator.py").write_text(EVALUATOR)
     config = {
@@ -356,7 +356,7 @@ def run_iteration(tmp_path, model, returncode=0, **options):
             str(tmp_path / "seed.py"),
             str(tmp_path / "evaluator.py"),
             *("--config", str(tmp_path / "config.yaml")),
-            *("--iterations", "1", "--output", str(tmp_path / "out")),
+            *("--iterations", str(iterations), "--output", str(tmp_path / "out")),
         ],
         cwd=REPO_ROOT,
         env=dict(os.environ, OPENAI_API_KEY="unused"),
@@ -657,3 +657,38 @@ def test_turn_unchanged_needs_a_structured_turn_program():
     ):
         with pytest.raises(ValueError, match="turn_unchanged"):
             Config.from_dict({"llm": {"models": [model]}})
+
+
+def test_an_attempt_shows_what_its_code_changed_not_what_its_reply_said(tmp_path):
+    """Previous Attempts shows an attempt's changes as the diff of its program against
+    the parent, never its reply's explanation: a turn's conclusion ("no change lowers
+    the cost") read by later turns stopped them trying (2026-12-25)"""
+    base = workspace(tmp_path)
+    claude_bin, log = claude(
+        tmp_path,
+        [
+            {
+                "events": ["structured"],
+                "shell": f"printf %s {shlex.quote(TIE)} > program.py",
+                "structured_output": {"explanation": "At its floor: no change lowers it."},
+            },
+            {
+                "events": ["structured"],
+                "shell": f"printf %s {shlex.quote(CHANGED)} > program.py",
+                "structured_output": {"explanation": "Return 2."},
+            },
+        ],
+    )
+
+    run_iteration(
+        tmp_path,
+        claude_model(claude_bin, base, turn_program="program.py", structured_output=True),
+        iterations=2,
+        prompt={"previous_attempts": "parent"},
+        **DIFF,
+    )
+
+    first, second = messages(log)
+    history = second["text"].partition("Previous Attempts")[2]
+    assert "# a refit" in history and "Evaluation is identical" in history
+    assert "floor" not in second["text"] and "lowers it" not in second["text"]
