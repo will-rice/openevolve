@@ -306,6 +306,12 @@ def _prompt_template_key(evolution_mode: Optional[str]) -> str:
 def _worker_init(config_dict: dict, evaluation_file: str, parent_env: dict = None) -> None:
     """Initialize worker process with necessary components"""
     import os
+    import signal
+
+    # A forked worker inherits the controller's graceful-shutdown handler (controller.py):
+    # SIGTERM must still stop it, and SIGINT is the controller's to act on
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
 
     # Set environment from parent process
     if parent_env:
