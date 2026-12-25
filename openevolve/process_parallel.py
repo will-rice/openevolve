@@ -108,6 +108,10 @@ UNCHANGED_METRICS_RETRY_PROMPT = (
     "its metrics equal the parent's ({metrics}). Reply again, in the same format, to the first "
     "message, with a change that moves them. {check}{redo}"
 )
+# Sent, in the same conversation, once an iteration, after a turn_program reply that keeps
+# its parent's cost (the model's turn_unchanged, its message), in place of the evaluation
+# retry a tie would spend
+TURN_UNCHANGED_PROMPT = "{message}\n\nReply again, in the same format, to the first message. {redo}"
 
 # The most characters of a failed child's reason its outcome gives (failed_outcome)
 FAILED_REASON_CHARS = 300
@@ -566,6 +570,9 @@ def _run_iteration(
         # the program evaluated is the one the turn could test
         turn_program = _worker_llm_ensemble.models_cfg[model_index].turn_program
         file_program = structured_output and turn_program is not None
+        # A file program's reply that keeps the parent's cost is sent back once with this
+        # message (turn_unchanged, which config validation keeps to file programs)
+        turn_unchanged = _worker_llm_ensemble.models_cfg[model_index].turn_unchanged
         # What a retry (failed code check or evaluation) asks the model to send again
         changes_description = (
             CODE_CHECK_RETRY_CHANGES_DESCRIPTION
@@ -592,6 +599,10 @@ def _run_iteration(
         messages = [{"role": "user", "content": prompt["user"]}]
         checks_failed = 0
         evaluations_failed = 0
+        # Whether a reply that kept the parent's cost was sent back (turn_unchanged), and
+        # whether the latest one kept it and may be
+        unchanged_sent_back = False
+        send_back_unchanged = False
         while True:
             # Generate code modification (sync wrapper for async)
             try:
@@ -668,13 +679,15 @@ def _run_iteration(
                 if not child_code:
                     return _reject(error=f"The turn left {turn_program} empty")
                 if child_code == parent.code:
-                    return _reject(
-                        error=(
-                            "Diff did not change the parent program"
-                            if diff_based
-                            else "Rewrite is identical to the parent program"
+                    send_back_unchanged = turn_unchanged is not None and not unchanged_sent_back
+                    if not send_back_unchanged:
+                        return _reject(
+                            error=(
+                                "Diff did not change the parent program"
+                                if diff_based
+                                else "Rewrite is identical to the parent program"
+                            )
                         )
-                    )
                 if _worker_config.prompt.programs_as_changes_description:
                     child_changes_desc = reply.changes_description
                 if diff_based:
@@ -846,9 +859,14 @@ def _run_iteration(
                 )
 
             check_messages = (
-                None if reply_problem is not None else _worker_evaluator.check_program(child_code)
+                None
+                if reply_problem is not None or send_back_unchanged
+                else _worker_evaluator.check_program(child_code)
             )
-            if reply_problem is not None or check_messages:
+            if send_back_unchanged:
+                # The parent's own program, sent back below: nothing to check or evaluate
+                pass
+            elif reply_problem is not None or check_messages:
                 if checks_failed == _worker_config.code_check_retries:
                     return _reject(error=reply_error or f"Code check failed: {check_messages}")
                 checks_failed += 1
@@ -881,35 +899,49 @@ def _run_iteration(
                     and _worker_config.reject_unchanged_metrics
                     and child_metrics == parent.metrics
                 )
-                if (
+                if unchanged and turn_unchanged is not None:
+                    # A tie is sent back once below, spending no evaluation retry
+                    if unchanged_sent_back:
+                        break
+                    send_back_unchanged = True
+                elif (
                     not (failed or unchanged)
                     or evaluations_failed == _worker_config.evaluation_retries
                 ):
                     break
-                evaluations_failed += 1
-                logger.info(
-                    f"Iteration {iteration}: "
-                    f"{'evaluation failed' if failed else 'evaluation is identical to the parent'}"
-                    f", asking the model again "
-                    f"({evaluations_failed}/{_worker_config.evaluation_retries})"
-                )
-                command = _worker_llm_ensemble.models_cfg[model_index].turn_check
-                check = TURN_CHECK.format(command=command) if command else ""
-                if unchanged:
-                    retry_message = UNCHANGED_METRICS_RETRY_PROMPT.format(
-                        metrics=format_metrics_safe(child_metrics), check=check, redo=redo
-                    )
-                elif artifacts:
-                    retry_message = EVALUATION_RETRY_PROMPT.format(
-                        error=_worker_prompt_sampler._render_artifacts(artifacts),
-                        keep=EVALUATION_RETRY_KEEP,
-                        check=check,
-                        redo=redo,
-                    )
                 else:
-                    retry_message = EVALUATION_RETRY_PROMPT_WITHOUT_ARTIFACTS.format(
-                        keep=EVALUATION_RETRY_KEEP, check=check, redo=redo
+                    evaluations_failed += 1
+                    logger.info(
+                        f"Iteration {iteration}: "
+                        f"{'evaluation failed' if failed else 'evaluation is identical to the parent'}"
+                        f", asking the model again "
+                        f"({evaluations_failed}/{_worker_config.evaluation_retries})"
                     )
+                    command = _worker_llm_ensemble.models_cfg[model_index].turn_check
+                    check = TURN_CHECK.format(command=command) if command else ""
+                    if unchanged:
+                        retry_message = UNCHANGED_METRICS_RETRY_PROMPT.format(
+                            metrics=format_metrics_safe(child_metrics), check=check, redo=redo
+                        )
+                    elif artifacts:
+                        retry_message = EVALUATION_RETRY_PROMPT.format(
+                            error=_worker_prompt_sampler._render_artifacts(artifacts),
+                            keep=EVALUATION_RETRY_KEEP,
+                            check=check,
+                            redo=redo,
+                        )
+                    else:
+                        retry_message = EVALUATION_RETRY_PROMPT_WITHOUT_ARTIFACTS.format(
+                            keep=EVALUATION_RETRY_KEEP, check=check, redo=redo
+                        )
+            if send_back_unchanged:
+                unchanged_sent_back = True
+                send_back_unchanged = False
+                logger.info(
+                    f"Iteration {iteration}: the reply keeps the parent's cost, asking the "
+                    "model again (turn_unchanged)"
+                )
+                retry_message = TURN_UNCHANGED_PROMPT.format(message=turn_unchanged, redo=redo)
             # The retry's turn starts from the program it fixes, not the parent
             if file_program:
                 request_kwargs["program"] = child_code
