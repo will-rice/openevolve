@@ -327,6 +327,9 @@ class CodexAppServerLLM(AgentTurnLLM):
             elif method == "error":
                 # ErrorNotification: a TurnError and whether codex retries the turn itself
                 error = params["error"]
+                if params["willRetry"]:
+                    logger.warning(f"codex app-server retries the turn after an error: {params}")
+                    continue
                 if error.get("codexErrorInfo") == USAGE_LIMIT_EXCEEDED:
                     raise usage_limit_error(error["message"], datetime.now())
                 raise RuntimeError(f"codex app-server reported an error: {params}")

@@ -165,6 +165,30 @@ def test_a_usage_limit_without_a_reset_names_none(tmp_path):
     assert raised.value.resets_at is None
 
 
+def test_an_error_codex_retries_keeps_the_turn(tmp_path):
+    """An error notification with willRetry (recorded from codex on a dropped stream) is
+    codex retrying the turn itself: the turn's reply still arrives, in the same turn"""
+    reconnecting = {
+        "method": "error",
+        "params": {
+            "error": {
+                "message": "Reconnecting... 1/5",
+                "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}},
+                "additionalDetails": "stream disconnected before completion: Transport error: "
+                "network error: error decoding response body",
+                "misalignment": None,
+            },
+            "willRetry": True,
+            "threadId": "01a1f433-001c-74a1-876a-1da4d9247211",
+            "turnId": "01a1f433-0196-7e73-84b0-feb3e4fc72e6",
+        },
+    }
+    codex_bin, log = codex(tmp_path, "codex", LOGGED_IN, [[reconnecting, *reply_turn(REWRITE)]])
+
+    assert generate(codex_bin, retries=0) == REWRITE
+    assert len(turns(log)) == 1
+
+
 def test_a_same_day_reset_read_after_midnight_was_yesterdays():
     """Codex wrote "11:59 PM" before midnight; read after it, that was yesterday"""
     late = LIMIT_SAME_DAY.replace("7:27 AM", "11:59 PM")
