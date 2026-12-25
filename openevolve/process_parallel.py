@@ -1357,7 +1357,7 @@ class ProcessParallelController:
         for _ in range(batch_size):
             if self.island_selector is None:
                 # Round-robin over the islands, by iteration
-                island_id = (current_iteration - start_iteration) % self.num_islands
+                island_id = (current_iteration - 1) % self.num_islands
             else:
                 island_id = self._select_island(current_iteration, island_pending)
             future = self._submit_iteration(current_iteration, island_id)
@@ -1762,7 +1762,7 @@ class ProcessParallelController:
             # placement; the default path keeps the round-robin.
             if next_iteration < total_iterations and not self.shutdown_event.is_set():
                 if self.island_selector is None:
-                    island_id = (next_iteration - start_iteration) % self.num_islands
+                    island_id = (next_iteration - 1) % self.num_islands
                 else:
                     island_id = self._select_island(next_iteration, island_pending)
                 future = self._submit_iteration(next_iteration, island_id)

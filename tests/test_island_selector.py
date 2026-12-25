@@ -105,3 +105,28 @@ class TestIslandSelector(unittest.TestCase):
 
         self.assertEqual(result, "forwarded")
         self.assertIs(mock_run.call_args.args[-1], selector)
+
+
+class RecordingController(ProcessParallelController):
+    """Records the island each iteration is submitted to; every iteration fails at once."""
+
+    def _submit_iteration(self, iteration, island_id=None):
+        self.submitted.append((iteration, island_id))
+        future = Future()
+        future.set_result(SerializableResult(error="test result"))
+        return future
+
+
+def test_a_resumed_run_continues_the_island_round_robin():
+    """Iteration 3 of a run resumed after iteration 2 goes to island 2, after iteration 2's,
+    as it would have without the restart, not back to island 0"""
+    config = Config()
+    config.database.num_islands = 3
+    config.evaluator.parallel_evaluations = 2
+    controller = RecordingController(config, "unused.py", ProgramDatabase(config.database))
+    controller.executor = object()  # run_evolution checks that a pool was started.
+    controller.submitted = []
+
+    asyncio.run(controller.run_evolution(3, 4))
+
+    assert controller.submitted == [(3, 2), (4, 0), (5, 1), (6, 2)]
