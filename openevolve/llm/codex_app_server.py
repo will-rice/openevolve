@@ -345,6 +345,7 @@ class CodexAppServerLLM(AgentTurnLLM):
             text=True,
             encoding="utf-8",
             cwd=cwd,
+            env=self.turn_environ(cwd),
         )
         return _AppServerSession(proc)
 

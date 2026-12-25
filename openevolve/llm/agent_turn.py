@@ -14,6 +14,9 @@ AgentTurnLLM holds a turn's options and runs each request through them, with ret
 - `turn_parent: <name>`, with turn_program, also writes the iteration's parent
   (kwargs["parent"]) there under that name, read-only, on every request, a retry's too,
   whose program is the child it fixes.
+- `turn_env: {NAME: path}` sets each variable, in the environment of a turn's CLI, to its
+  path made absolute against the turn's directory, so a tool the turn runs after a `cd`
+  elsewhere still writes there.
 - `turn_pending: <glob>` with `turn_pending_done: <suffix>` names work a turn starts that
   it must wait for (files under its directory, each done when the file with that suffix
   is beside it): the turn's deadline waits while any is pending, and a reply sent while
@@ -201,6 +204,7 @@ class AgentTurnLLM(LLMInterface):
         self.turn_directory = bool(_cfg_value(model_cfg, "turn_directory", False))
         self.turn_program = getattr(model_cfg, "turn_program", None)
         self.turn_parent = getattr(model_cfg, "turn_parent", None)
+        self.turn_env: Dict[str, str] = getattr(model_cfg, "turn_env", None) or {}
         if self.turn_parent is not None and self.turn_program is None:
             raise ValueError("turn_parent goes beside turn_program's file: set turn_program")
         # Work the turn starts that it must wait for: files matching turn_pending under the
@@ -426,6 +430,14 @@ class AgentTurnLLM(LLMInterface):
                 left = Path(cwd) / self.turn_program
                 self.last_turn_program = left.read_text() if left.is_file() else None
             return response, conversation
+
+    def turn_environ(self, cwd: Optional[str]) -> Optional[Dict[str, str]]:
+        """The environment of a turn's CLI started in `cwd`: this process's, with each
+        turn_env path made absolute against `cwd`; None (inherit it) without turn_env"""
+        if not self.turn_env:
+            return None
+        base = os.path.abspath(cwd or os.getcwd())
+        return os.environ | {name: os.path.join(base, path) for name, path in self.turn_env.items()}
 
     @contextlib.contextmanager
     def _turn_cwd(self) -> Iterator[Optional[str]]:
