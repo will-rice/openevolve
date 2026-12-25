@@ -572,8 +572,9 @@ def _run_iteration(
                 changes_description=changes_description
             )
         # A full rewrite's own reasoning effort and timeout (llm.rewrite_*), over the model's
-        # The parent as a file in the turn's directory (codex app-server's turn_program)
-        request_kwargs = {"program": parent.code}
+        # The parent as a file in the turn's directory (codex app-server's turn_program),
+        # and as the read-only file beside it on every request (turn_parent)
+        request_kwargs = {"program": parent.code, "parent": parent.code}
         if not diff_based:
             if _worker_config.llm.rewrite_reasoning_effort is not None:
                 request_kwargs["reasoning_effort"] = _worker_config.llm.rewrite_reasoning_effort

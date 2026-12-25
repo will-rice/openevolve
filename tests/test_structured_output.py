@@ -734,5 +734,8 @@ class TestFileRewriteWorker(_StructuredWorkerTestBase):
         first, second = self.llm.generate_structured_with_context.call_args_list
         self.assertEqual(first.kwargs["program"], "x = 1\ny = 1")
         self.assertEqual(second.kwargs["program"], "x = z\ny = 1")
+        # The parent beside it stays the iteration's (turn_parent)
+        self.assertEqual(first.kwargs["parent"], "x = 1\ny = 1")
+        self.assertEqual(second.kwargs["parent"], "x = 1\ny = 1")
         retry = second.kwargs["messages"][2]["content"]
         self.assertIn("program.py now holds the program your previous reply produced", retry)

@@ -191,6 +191,52 @@ def test_a_claude_retry_resumes_the_session_in_the_same_directory(tmp_path):
     assert sorted(path.name for path in base.iterdir()) == ["competition", "seen.py"]
 
 
+def test_a_claude_retry_finds_the_parent_read_only_beside_the_child_it_fixes(tmp_path):
+    """turn_parent writes the iteration's parent on every request: the retry's program.py
+    is the child it fixes, and the parent is back though the first turn removed it"""
+    base = workspace(tmp_path)
+    claude_bin, log = claude(
+        tmp_path,
+        [
+            {
+                "events": ["tool_then_one"],
+                "shell": "stat -c %a parent.py > ../mode && rm parent.py",
+            },
+            {"events": ["two"], "shell": "cp parent.py ../seen.py && cp program.py ../child.py"},
+        ],
+    )
+    model = claude_llm(claude_bin, base, turn_parent="parent.py")
+
+    async def conversation():
+        with model.session():
+            reply = await model.generate_with_context("", FIRST, program=PARENT, parent=PARENT)
+            return await model.generate_with_context(
+                "", retry(reply), program="x = 2\n", parent=PARENT
+            )
+
+    assert asyncio.run(conversation()) == "two"
+    first, second = messages(log)
+    assert first["listing"] == second["listing"] == ["competition", "parent.py", "program.py"]
+    assert (base / "mode").read_text() == "444\n"
+    assert (base / "seen.py").read_text() == PARENT
+    assert (base / "child.py").read_text() == "x = 2\n"
+    assert sorted(path.name for path in base.iterdir()) == [
+        "child.py",
+        "competition",
+        "mode",
+        "seen.py",
+    ]
+
+
+def test_turn_parent_needs_the_iterations_parent_and_turn_program(tmp_path):
+    claude_bin, _ = claude(tmp_path, [{"events": ["two"]}])
+    model = claude_llm(claude_bin, workspace(tmp_path), turn_parent="parent.py")
+    with pytest.raises(ValueError, match="kwargs\\['parent'\\]"):
+        asyncio.run(model.generate("p", program=PARENT))
+    with pytest.raises(ValueError, match="set turn_program"):
+        ClaudeCodeLLM(LLMModelConfig(name="opus", turn_directory=True, turn_parent="parent.py"))
+
+
 def test_a_session_request_that_does_not_extend_the_last_is_refused(tmp_path):
     claude_bin, log = claude(tmp_path, [{"events": ["two"]}])
     model = claude_llm(claude_bin, workspace(tmp_path))
