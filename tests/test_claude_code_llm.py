@@ -8,6 +8,8 @@ beside it (tests/fake_codex_app_server.py).
 
 import asyncio
 import json
+import os
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -16,14 +18,18 @@ import pytest
 from pydantic import BaseModel
 from test_usage_limit import (
     LOGGED_IN,
+    REPO_ROOT,
     REWRITE,
     codex,
+    command,
+    config_file,
     iteration_errors,
     limit_turn,
     model,
     reply_turn,
     reset_message,
     run,
+    run_log,
     turns,
 )
 
@@ -32,6 +38,7 @@ from openevolve.llm.agent_turn import TURN_PENDING_PROMPT
 from openevolve.llm.base import ProviderOutage, UsageLimitError
 from openevolve.llm.claude_code import HISTORY_HEADINGS, ClaudeCodeLLM
 from openevolve.llm.ensemble import LLMEnsemble
+from openevolve.process_parallel import _choose_evolution_mode, _mode_turn
 
 FAKE = Path(__file__).parent / "fake_claude.py"
 # The recorded rate_limit_event's resetsAt (Unix seconds), which usage_limit rejects at
@@ -308,6 +315,30 @@ def test_round_robin_passes_a_limited_model_and_a_zero_weight(tmp_path):
     assert [unweighted.sample_index("full_rewrite") for _ in range(3)] == [1, 1, 1]
 
 
+def test_round_robin_alternates_each_mode_across_restarts(tmp_path):
+    """Each iteration on a fresh ensemble, as after a restart: the rewrites still alternate
+    between a and b while the diffs drawn between them go to the diff model"""
+    config = Config.from_dict({"random_seed": 42, "full_rewrite_probability": 0.5})
+    picks = {"diff": [], "full_rewrite": []}
+    for iteration in range(1, 21):
+        mode = _choose_evolution_mode(config, iteration)
+        fresh = ensemble(tmp_path, "round_robin")
+        picks[mode].append(fresh.sample_index(mode, _mode_turn(config, iteration, mode)))
+
+    assert len(picks["diff"]) > 0
+    assert picks["full_rewrite"] == [0, 1] * (len(picks["full_rewrite"]) // 2) + [0] * (
+        len(picks["full_rewrite"]) % 2
+    )
+    assert set(picks["diff"]) == {2}
+
+
+def test_round_robin_without_a_seed_refuses_both_modes():
+    config = Config.from_dict({"random_seed": None, "full_rewrite_probability": 0.5})
+
+    with pytest.raises(ValueError, match="random_seed"):
+        _mode_turn(config, 3, "diff")
+
+
 def test_an_unknown_model_selection_is_refused(tmp_path):
     with pytest.raises(ValueError, match="model_selection"):
         ensemble(tmp_path, "first")
@@ -378,3 +409,103 @@ def test_a_codex_usage_limit_sends_its_rewrites_to_claude(tmp_path):
     assert iteration_errors(log_text) == []
     assert len(turns(codex_log)) == 1
     assert len(messages(claude_log)) == 3
+
+
+def test_a_resumed_run_continues_the_round_robin(tmp_path):
+    """Iteration 1 rewrites on gpt-6.2-sol; the run resumed from its checkpoint gives
+    iteration 2 to the next rewrite model, not to gpt-6.2-sol again"""
+    sol_bin, sol_log = codex(tmp_path, "sol", LOGGED_IN, [reply_turn(t) for t in rewrites(3)[::2]])
+    other_bin, other_log = codex(tmp_path, "other", LOGGED_IN, [reply_turn(rewrites(3)[1])])
+    models = [
+        model("gpt-6.2-sol", sol_bin, "full_rewrite"),
+        model("gpt-6.2-other", other_bin, "full_rewrite"),
+    ]
+    config_file(tmp_path, models, 1.0, 60, 1800, "round_robin")
+    config = json.loads((tmp_path / "config.yaml").read_text())
+    (tmp_path / "config.yaml").write_text(json.dumps({**config, "checkpoint_interval": 1}))
+
+    for resume in [[], ["--checkpoint", str(tmp_path / "out" / "checkpoints" / "checkpoint_1")]]:
+        result = subprocess.run(
+            command(tmp_path, 1) + resume,
+            cwd=REPO_ROOT,
+            env=dict(os.environ, OPENAI_API_KEY="unused"),
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    assert iteration_errors(run_log(tmp_path)) == []
+    assert (len(turns(sol_log)), len(turns(other_log))) == (1, 1)
+
+
+def test_a_turn_another_model_answered_records_it(tmp_path, caplog):
+    """The safeguards stopped claude-opus-5-6 and Claude Code fell back: the turn names
+    claude-opus-5-5, the model whose output it returned, and not the one billed no output"""
+    claude_bin, _ = claude(tmp_path, [{"events": ["refusal_fallback"]}])
+    model = llm(claude_bin, name="claude-opus-5-6")
+
+    with caplog.at_level("INFO", logger="openevolve.llm.claude_code"):
+        assert asyncio.run(model.generate("p")) == "two"
+
+    assert model.last_answered_by == ["claude-opus-5-5"]
+    assert "claude turn on claude-opus-5-6 (answered by claude-opus-5-5)" in caplog.text
+
+
+def test_a_run_credits_a_child_to_the_model_that_answered(tmp_path):
+    """The attempt and the child name the configured model and the one that answered"""
+    claude_bin, _ = claude(
+        tmp_path, [{"events": ["refusal_fallback"], "result": text} for text in rewrites(1)]
+    )
+    models = [dict(claude_model(claude_bin), name="claude-opus-5-6")]
+    config_file(tmp_path, models, 1.0, 60, 1800)
+    config = json.loads((tmp_path / "config.yaml").read_text())
+    (tmp_path / "config.yaml").write_text(json.dumps({**config, "checkpoint_interval": 1}))
+
+    result = subprocess.run(
+        command(tmp_path, 1),
+        cwd=REPO_ROOT,
+        env=dict(os.environ, OPENAI_API_KEY="unused"),
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    programs = tmp_path / "out" / "checkpoints" / "checkpoint_1" / "programs"
+    (child,) = [
+        program
+        for program in (json.loads(path.read_text()) for path in programs.glob("*.json"))
+        if program["iteration_found"] == 1
+    ]
+    assert child["metadata"]["llm_model"] == "claude-opus-5-6 (answered by claude-opus-5-5)"
+
+
+def test_a_run_stopped_by_an_error_saves_its_checkpoint(tmp_path):
+    """Iteration 2's turn finds no login and the run stops (ProviderOutage): it still
+    saves checkpoint_1, so a resumed run does not redo iteration 1"""
+    claude_bin, _ = claude(
+        tmp_path, [{"events": ["two"], "result": rewrites(1)[0]}, {"events": ["not_logged_in"]}]
+    )
+
+    result, log_text = run(tmp_path, [claude_model(claude_bin)], 3)
+
+    assert result.returncode == 78, result.stdout + result.stderr
+    assert (tmp_path / "out" / "checkpoints" / "checkpoint_1").is_dir(), log_text
+
+
+def test_a_worker_that_dies_stops_the_run(tmp_path):
+    """Iteration 2's turn kills its worker: the pool is broken, so submitting iteration 3
+    fails and the run stops with an error and its checkpoint instead of ending as if its
+    iterations were done"""
+    kill_worker = "kill -9 $(ps -o ppid= -p $PPID)"
+    claude_bin, _ = claude(
+        tmp_path,
+        [{"events": ["two"], "result": rewrites(1)[0]}, {"events": [], "shell": kill_worker}],
+    )
+
+    result, log_text = run(tmp_path, [claude_model(claude_bin)], 3)
+
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "Maximum iterations reached" not in log_text
+    assert (tmp_path / "out" / "checkpoints" / "checkpoint_1").is_dir(), log_text

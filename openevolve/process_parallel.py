@@ -239,6 +239,26 @@ def _choose_evolution_mode(config: Config, iteration: int) -> str:
     return EVOLUTION_MODE_FULL_REWRITE if rng.random() < p else EVOLUTION_MODE_DIFF
 
 
+def _mode_turn(config: Config, iteration: int, evolution_mode: str) -> int:
+    """How many iterations from 1 to `iteration` - 1 drew `evolution_mode`
+    (_choose_evolution_mode): the turn round_robin model selection gives `iteration`, so the
+    rotation of each mode's models continues across a restart of the run
+
+    Raises:
+        ValueError: The draw is not reproducible: both modes drawn without random_seed
+    """
+    if (
+        config.random_seed is None
+        and config.diff_based_evolution
+        and 0 < config.full_rewrite_probability < 1
+    ):
+        raise ValueError(
+            "llm.model_selection round_robin with both modes drawn needs random_seed, so "
+            "each iteration's mode, and so its model's turn, is reproducible"
+        )
+    return sum(_choose_evolution_mode(config, i) == evolution_mode for i in range(1, iteration))
+
+
 def _iteration_rng(config: Config, iteration: int, purpose: str) -> random.Random:
     """A generator for one draw of an iteration, seeded from random_seed, the iteration and
     the purpose when random_seed is set, so the draw does not depend on which worker runs the
@@ -286,6 +306,12 @@ def _prompt_template_key(evolution_mode: Optional[str]) -> str:
 def _worker_init(config_dict: dict, evaluation_file: str, parent_env: dict = None) -> None:
     """Initialize worker process with necessary components"""
     import os
+    import signal
+
+    # A forked worker inherits the controller's graceful-shutdown handler (controller.py):
+    # SIGTERM must still stop it, and SIGINT is the controller's to act on
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
 
     # Set environment from parent process
     if parent_env:
@@ -488,7 +514,14 @@ def _run_iteration(
 
         # The sampled model decides whether the prompt asks for a structured reply, and
         # may name its own user template
-        model_index = _worker_llm_ensemble.sample_index(evolution_mode)
+        model_index = _worker_llm_ensemble.sample_index(
+            evolution_mode,
+            (
+                _mode_turn(_worker_config, iteration, evolution_mode)
+                if _worker_llm_ensemble.model_selection == "round_robin"
+                else None
+            ),
+        )
         structured_output = _worker_llm_ensemble.models_cfg[model_index].structured_output
         user_template = _worker_llm_ensemble.models_cfg[model_index].user_template
 
@@ -692,6 +725,11 @@ def _run_iteration(
             # Check for None response
             if llm_response is None:
                 return _reject(error="LLM returned None response")
+            # Credited to the model that answered too, when another than the one drawn did
+            answered = _worker_llm_ensemble.last_answered_by
+            model_name = _worker_llm_ensemble.models_cfg[model_index].name
+            if answered and answered != [model_name]:
+                model_name = f"{model_name} (answered by {', '.join(answered)})"
 
             # Parse response based on evolution mode
             child_code = None
@@ -992,7 +1030,7 @@ def _run_iteration(
                 "token_usage": token_usage,
                 "evolution_mode": evolution_mode,
                 "editable_blocks": editable_blocks,
-                "llm_model": getattr(_worker_llm_ensemble, "last_model", None),
+                "llm_model": model_name,
             },
         )
 
@@ -1319,7 +1357,7 @@ class ProcessParallelController:
         for _ in range(batch_size):
             if self.island_selector is None:
                 # Round-robin over the islands, by iteration
-                island_id = (current_iteration - start_iteration) % self.num_islands
+                island_id = (current_iteration - 1) % self.num_islands
             else:
                 island_id = self._select_island(current_iteration, island_pending)
             future = self._submit_iteration(current_iteration, island_id)
@@ -1724,7 +1762,7 @@ class ProcessParallelController:
             # placement; the default path keeps the round-robin.
             if next_iteration < total_iterations and not self.shutdown_event.is_set():
                 if self.island_selector is None:
-                    island_id = (next_iteration - start_iteration) % self.num_islands
+                    island_id = (next_iteration - 1) % self.num_islands
                 else:
                     island_id = self._select_island(next_iteration, island_pending)
                 future = self._submit_iteration(next_iteration, island_id)
@@ -1817,4 +1855,8 @@ class ProcessParallelController:
 
         except Exception as e:
             logger.error(f"Error submitting iteration {iteration}: {e}")
+            # A failed submit (a broken pool) would otherwise end the run as if its
+            # iterations were done
+            if not self.shutdown_event.is_set():
+                raise
             return None

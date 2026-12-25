@@ -674,9 +674,19 @@ class OpenEvolve:
         self.database.log_island_status()
 
         # Run the evolution process with checkpoint callback
-        await self.parallel_controller.run_evolution(
-            start_iteration, max_iterations, target_score, checkpoint_callback=self._save_checkpoint
-        )
+        try:
+            await self.parallel_controller.run_evolution(
+                start_iteration,
+                max_iterations,
+                target_score,
+                checkpoint_callback=self._save_checkpoint,
+            )
+        except BaseException:
+            # A run stopped by an error resumes from its newest checkpoint too
+            logger.info("Evolution stopped by an error - saving checkpoint")
+            if self.database.last_iteration > 0:
+                self._save_checkpoint(self.database.last_iteration)
+            raise
 
         # Check if shutdown or early stopping was triggered
         if self.parallel_controller.shutdown_event.is_set():

@@ -1,5 +1,5 @@
 {
- "_source": "claude 2.1.354, claude-haiku-5-5, recorded 2026-12-24 in a HOME of its own; trimmed to the fields the provider reads and a few beside them. usage_limit is the recorded not-logged-in turn with the recorded rate_limit_event's status set to rejected and the documented weekly-limit message (code.claude.com/docs/en/errors, \"You've hit your session limit\"): no limit could be reached on purpose.",
+ "_source": "claude 2.1.354, claude-haiku-5-5, recorded 2026-12-24 in a HOME of its own; trimmed to the fields the provider reads and a few beside them. usage_limit is the recorded not-logged-in turn with the recorded rate_limit_event's status set to rejected and the documented weekly-limit message (code.claude.com/docs/en/errors, \"You've hit your session limit\"): no limit could be reached on purpose. modelUsage, which the recording trimmed, is set on each success result in the shape of claude 2.1.354's cost-state modelUsage, its counts not recorded but for refusal_fallback's: that is the turn `two` on claude-opus-5-6 with the modelUsage recorded on 2026-12-25 for a turn whose claude-opus-5-6 request the safeguards stopped and claude-opus-5-5 answered (model_refusal_fallback).",
  "tool_then_one": [
   {
    "type": "system",
@@ -160,7 +160,18 @@
    "queued_turn_count": 0,
    "result_index": 0,
    "credential_expires_at": "2027-01-19T16:43:54.998Z",
-   "written_at": "2026-12-24T22:19:58.134Z"
+   "written_at": "2026-12-24T22:19:58.134Z",
+   "modelUsage": {
+    "claude-haiku-5-5": {
+     "inputTokens": 0,
+     "outputTokens": 1,
+     "thinkingTokens": 0,
+     "cacheReadInputTokens": 0,
+     "cacheCreationInputTokens": 0,
+     "webSearchRequests": 0,
+     "costUSD": 0
+    }
+   }
   }
  ],
  "two": [
@@ -220,7 +231,18 @@
    "queued_turn_count": 0,
    "result_index": 1,
    "credential_expires_at": "2027-01-19T16:43:54.998Z",
-   "written_at": "2026-12-24T22:19:58.633Z"
+   "written_at": "2026-12-24T22:19:58.633Z",
+   "modelUsage": {
+    "claude-haiku-5-5": {
+     "inputTokens": 0,
+     "outputTokens": 1,
+     "thinkingTokens": 0,
+     "cacheReadInputTokens": 0,
+     "cacheCreationInputTokens": 0,
+     "webSearchRequests": 0,
+     "costUSD": 0
+    }
+   }
   }
  ],
  "structured": [
@@ -380,7 +402,18 @@
    "queued_turn_count": 0,
    "result_index": 0,
    "credential_expires_at": "2027-01-19T16:43:54.998Z",
-   "written_at": "2026-12-24T22:08:39.651Z"
+   "written_at": "2026-12-24T22:08:39.651Z",
+   "modelUsage": {
+    "claude-haiku-5-5": {
+     "inputTokens": 0,
+     "outputTokens": 1,
+     "thinkingTokens": 0,
+     "cacheReadInputTokens": 0,
+     "cacheCreationInputTokens": 0,
+     "webSearchRequests": 0,
+     "costUSD": 0
+    }
+   }
   }
  ],
  "not_logged_in": [
@@ -525,6 +558,90 @@
    "queued_turn_count": 0,
    "result_index": 0,
    "written_at": "2026-12-24T22:10:12.818Z"
+  }
+ ],
+ "refusal_fallback": [
+  {
+   "type": "system",
+   "subtype": "init",
+   "cwd": "/tmp/claude-1000/-home-will-projects-google-quantum-ai-2026/40f1ab78-69d8-45ad-ae85-978187da70ad/scratchpad/rec2",
+   "session_id": "b4e659f3-8586-4074-8458-bfcee0574ec3",
+   "tools": [
+    "Bash"
+   ],
+   "model": "claude-opus-5-6",
+   "permissionMode": "bypassPermissions"
+  },
+  {
+   "type": "assistant",
+   "message": {
+    "model": "claude-opus-5-5",
+    "id": "msg_011CiML1YCnv8v1seQWxnDP8",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+     {
+      "type": "text",
+      "text": "two"
+     }
+    ]
+   },
+   "parent_tool_use_id": null,
+   "session_id": "b4e659f3-8586-4074-8458-bfcee0574ec3",
+   "uuid": "393a0d09-c955-45e0-ba2c-7e5027731628",
+   "timestamp": "2026-12-24T22:19:58.625Z",
+   "request_id": "req_011CiML1Y957zythGvtEoFbw"
+  },
+  {
+   "duration_api_ms": 1782,
+   "stop_reason": "end_turn",
+   "session_id": "b4e659f3-8586-4074-8458-bfcee0574ec3",
+   "total_cost_usd": 0.0009427400000000001,
+   "permission_denials": [],
+   "terminal_reason": "completed",
+   "fast_mode_state": "off",
+   "fast_mode_disabled_reason": "sdk_opt_in_required",
+   "safety_stops": 0,
+   "is_error": false,
+   "num_turns": 1,
+   "subtype": "success",
+   "api_error_status": null,
+   "result": "two",
+   "ttft_ms": 488,
+   "type": "result",
+   "duration_ms": 496,
+   "uuid": "a396f735-d251-46fd-b997-6bc4ac1db89c",
+   "ttft_stream_ms": 488,
+   "time_to_request_ms": 10,
+   "first_content_frame_ms": 488,
+   "queued_turn_count": 0,
+   "result_index": 1,
+   "credential_expires_at": "2027-01-19T16:43:54.998Z",
+   "written_at": "2026-12-24T22:19:58.633Z",
+   "modelUsage": {
+    "claude-opus-5-6": {
+     "inputTokens": 4,
+     "outputTokens": 0,
+     "thinkingTokens": 0,
+     "cacheReadInputTokens": 26934,
+     "cacheCreationInputTokens": 200952,
+     "cacheCreationEphemeral5mInputTokens": 0,
+     "cacheCreationEphemeral1hInputTokens": 200952,
+     "webSearchRequests": 0,
+     "costUSD": 1.6130187999999999
+    },
+    "claude-opus-5-5": {
+     "inputTokens": 66,
+     "outputTokens": 64439,
+     "thinkingTokens": 47006,
+     "cacheReadInputTokens": 5206113,
+     "cacheCreationInputTokens": 201153,
+     "cacheCreationEphemeral5mInputTokens": 0,
+     "cacheCreationEphemeral1hInputTokens": 201153,
+     "webSearchRequests": 0,
+     "costUSD": 3.9394906000000005
+    }
+   }
   }
  ]
 }

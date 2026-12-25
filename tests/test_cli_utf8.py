@@ -32,7 +32,8 @@ if case in ('claude_output', 'claude_input'):
         'import json, sys\n'
         'message = json.loads(sys.stdin.buffer.readline())\n'
         f'result = {{"type": "result", "is_error": False, "result": {reply}, '
-        '"num_turns": 1, "duration_ms": 1, "session_id": "b4e659f3-8586-4074-8458-bfcee0574ec3"}\n'
+        '"num_turns": 1, "duration_ms": 1, "session_id": "b4e659f3-8586-4074-8458-bfcee0574ec3", '
+        '"modelUsage": {"claude-haiku-5-5": {"outputTokens": 1}}}\n'
         'sys.stdout.buffer.write((json.dumps(result, ensure_ascii=False) + chr(10)).encode())\n'
     )
     with tempfile.TemporaryDirectory() as directory:

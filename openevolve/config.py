@@ -226,8 +226,9 @@ class LLMConfig(LLMModelConfig):
 
     # How an iteration picks among the models that serve its kind and are not at their
     # usage limit: "weighted" draws one by weight; "round_robin" takes each in turn, in
-    # the order of `models`, per kind and worker process, ignoring the weights but for
-    # leaving out a model whose weight is 0
+    # the order of `models`, per kind, counting the run's earlier iterations of that kind
+    # (so a resumed run continues the rotation), ignoring the weights but for leaving out
+    # a model whose weight is 0
     model_selection: str = "weighted"
 
     def __post_init__(self):
