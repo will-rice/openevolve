@@ -14,7 +14,7 @@ import pytest
 
 from openevolve.config import Config, LLMModelConfig
 from openevolve.database import Program, ProgramDatabase
-from openevolve.process_parallel import evaluated_outcome
+from openevolve.process_parallel import FAILED_REASON_CHARS, evaluated_outcome, failed_outcome
 from openevolve.prompt.sampler import PromptSampler
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -206,3 +206,21 @@ def test_an_evaluated_outcome_tells_a_tie_from_a_gain_at_full_precision():
     assert gain.endswith("Its fitness, 34.5483, is above its parent's, 34.5482.")
     loss = evaluated_outcome({"combined_score": 1.0}, {"combined_score": 2.0}, [])
     assert "is below its parent's" in loss
+
+
+def test_a_failed_outcome_is_one_plain_line_cut_at_a_space():
+    traceback = "\n".join(
+        ["program.py exited 1: KeyError: 22", "Traceback (most recent call last):"]
+        + [f'  File "/tmp/program.py", line {n}, in main' for n in range(40)]
+    )
+    assert failed_outcome({"failure": traceback}) == (
+        "Evaluation failed: program.py exited 1: KeyError: 22"
+    )
+    assert failed_outcome({"stderr": b"\n  boom\nmore", "stdout": "ok"}) == (
+        "Evaluation failed: boom; ok"
+    )
+    words = " ".join(["word"] * 200)
+    long = failed_outcome({"failure": words})
+    assert "\n" not in long and "```" not in long
+    assert len(long.removeprefix("Evaluation failed: ")) <= FAILED_REASON_CHARS
+    assert long.endswith(" word ...")

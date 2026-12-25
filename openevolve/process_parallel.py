@@ -59,17 +59,24 @@ CODE_CHECK_RETRY_FILE = (
 # PromptSampler renders them, and the same redo wording as CODE_CHECK_RETRY_PROMPT
 EVALUATION_RETRY_PROMPT = (
     "The program your reply produced failed its build or evaluation:\n\n{error}\n\n"
-    "Reply again, in the same format, to the first message, fixing the error. {keep} {redo}"
+    "Fix the error and reply again, in the same format, to the first message. {keep} "
+    "{check}{redo}"
 )
 EVALUATION_RETRY_PROMPT_WITHOUT_ARTIFACTS = (
     "The program your reply produced failed its evaluation.\n\n"
-    "Reply again, in the same format, to the first message, fixing the error. {keep} {redo}"
+    "Fix the error and reply again, in the same format, to the first message. {keep} "
+    "{check}{redo}"
 )
 # What a failed evaluation's retry asks of the change: undoing it gives the parent's metrics,
 # which reject_unchanged_metrics discards
 EVALUATION_RETRY_KEEP = (
-    "Repair your change rather than undo it: a program that evaluates exactly as its parent, "
-    "the parent's code put back included, is discarded."
+    "Repair your change rather than undo it: the parent's code put back scores as the parent "
+    "and is discarded."
+)
+# What a retry adds for a model whose turns check a program with a command (turn_check)
+TURN_CHECK = (
+    "Run `{command}` on the fixed program before you reply: it shows exactly what the "
+    "evaluation will see. "
 )
 # Sent, in the same conversation, after a reply that cannot become a child as it is: a
 # changes description left empty or as the parent's, or edits all outside the editable
@@ -89,12 +96,13 @@ EDITS_OUTSIDE_BLOCKS = (
 # Sent, in the same conversation, after a reply whose program evaluated exactly as its
 # parent (reject_unchanged_metrics). It counts toward evaluation_retries.
 UNCHANGED_METRICS_RETRY_PROMPT = (
-    "The program your reply produced evaluates exactly as its parent, so it would be "
-    "discarded: it builds what its parent builds, or something whose score the evaluation "
-    "does not tell apart from its parent's. Reply again, in the same format, to the first "
-    "message, with a change that moves the score; putting the parent's code back is "
-    "discarded too. {redo}"
+    "The program your reply produced scores exactly as its parent, so it would be discarded: "
+    "its metrics equal the parent's ({metrics}). Reply again, in the same format, to the first "
+    "message, with a change that moves them. {check}{redo}"
 )
+
+# The most characters of a failed child's reason its outcome gives (failed_outcome)
+FAILED_REASON_CHARS = 300
 
 _worker_event_loop = None
 
@@ -115,6 +123,24 @@ def evaluated_outcome(
         f"Evaluated: {format_metrics_safe(child_metrics)}. Its fitness, {child!r}, is "
         f"{side} its parent's, {parent!r}."
     )
+
+
+def failed_outcome(artifacts: Dict[str, Any]) -> str:
+    """A failed child's outcome, as its parent's attempts show it (previous_attempts)
+
+    One plain line: the first non-blank line of each artifact, joined, and cut at a space
+    to at most FAILED_REASON_CHARS. The artifacts rendered whole, headings and code fences,
+    were cut by the prompt's template inside a fence, which left it open, so the rest of
+    the prompt read as code."""
+    lines = []
+    for value in artifacts.values():
+        text = value.decode("utf-8", errors="replace") if isinstance(value, bytes) else str(value)
+        lines += [line.strip() for line in text.splitlines() if line.strip()][:1]
+    reason = "; ".join(lines)
+    if len(reason) > FAILED_REASON_CHARS:
+        cut = reason.rfind(" ", 0, FAILED_REASON_CHARS - len(" ..."))
+        reason = reason[: cut if cut > 0 else FAILED_REASON_CHARS - len(" ...")] + " ..."
+    return f"Evaluation failed: {reason}"
 
 
 def _close_worker_event_loop():
@@ -817,17 +843,22 @@ def _run_iteration(
                     f", asking the model again "
                     f"({evaluations_failed}/{_worker_config.evaluation_retries})"
                 )
+                command = _worker_llm_ensemble.models_cfg[model_index].turn_check
+                check = TURN_CHECK.format(command=command) if command else ""
                 if unchanged:
-                    retry_message = UNCHANGED_METRICS_RETRY_PROMPT.format(redo=redo)
+                    retry_message = UNCHANGED_METRICS_RETRY_PROMPT.format(
+                        metrics=format_metrics_safe(child_metrics), check=check, redo=redo
+                    )
                 elif artifacts:
                     retry_message = EVALUATION_RETRY_PROMPT.format(
                         error=_worker_prompt_sampler._render_artifacts(artifacts),
                         keep=EVALUATION_RETRY_KEEP,
+                        check=check,
                         redo=redo,
                     )
                 else:
                     retry_message = EVALUATION_RETRY_PROMPT_WITHOUT_ARTIFACTS.format(
-                        keep=EVALUATION_RETRY_KEEP, redo=redo
+                        keep=EVALUATION_RETRY_KEEP, check=check, redo=redo
                     )
             # The retry's turn starts from the program it fixes, not the parent
             if file_rewrite:
@@ -841,11 +872,7 @@ def _run_iteration(
         if _worker_config.reject_failed_evaluations and is_failed_evaluation(child_metrics):
             return _reject(
                 error="Evaluation failed",
-                outcome=(
-                    f"Evaluation failed:\n{_worker_prompt_sampler._render_artifacts(artifacts)}"
-                    if artifacts
-                    else None
-                ),
+                outcome=failed_outcome(artifacts) if artifacts else None,
             )
         if _worker_config.reject_unchanged_metrics and child_metrics == parent.metrics:
             return _reject(error="Evaluation is identical to the parent's")
