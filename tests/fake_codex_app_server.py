@@ -5,17 +5,21 @@ A test writes a wrapper as the model's codex_bin that runs
 newline-delimited JSON-RPC on stdin and stdout and answers each request with the
 response a real app-server (codex-cli 0.172.0) sends, trimmed to the fields the
 provider reads. <script> is JSON: {"account": account/read's result, "turns": a list
-of turns, each the notifications that follow its turn/start's response}. The n-th
+of turns, each the notifications that follow its turn/start's response, or
+{"shell": a command it runs in its cwd first, as the model's shell would,
+"notifications": those notifications}}. The n-th
 turn/start over every process run with the same <log> gets turns[n], the last turn
 once they run out; each turn/start appends {"started": its Unix time, "threadId": the
 thread it starts in, "resumed": whether this process resumed that thread, "cwd": the
-process's cwd, "listing": that directory's entries} to <log> as a line of JSON, so a
-test sees how many turns ran, when, where and in which thread. thread/resume takes the
+process's cwd, "listing": that directory's entries, "text": its input's text} to <log>
+as a line of JSON, so a test sees how many turns ran, when, where, in which thread and
+what each was sent. thread/resume takes the
 thread thread/start makes, as a real app-server takes a thread whose rollout it kept.
 """
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -54,11 +58,16 @@ def main() -> None:
                     "resumed": resumed,
                     "cwd": os.getcwd(),
                     "listing": sorted(os.listdir()),
+                    "text": request["params"]["input"][0]["text"],
                 }
                 turns.write(json.dumps(entry) + "\n")
             in_progress = {"id": "01a2344f-bd6f-7193-a743-15d68d486b44", "status": "inProgress"}
             send({"id": request["id"], "result": {"turn": in_progress}})
-            for notification in script["turns"][min(turn, len(script["turns"]) - 1)]:
+            notifications = script["turns"][min(turn, len(script["turns"]) - 1)]
+            if isinstance(notifications, dict):
+                subprocess.run(notifications["shell"], shell=True, check=True)
+                notifications = notifications["notifications"]
+            for notification in notifications:
                 send(notification)
             continue
         else:

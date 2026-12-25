@@ -17,6 +17,7 @@ from test_claude_code_llm import claude, messages
 from test_usage_limit import LOGGED_IN, REPO_ROOT, REWRITE, SEED, codex, reply_turn
 
 from openevolve.config import LLMModelConfig
+from openevolve.llm.agent_turn import TURN_CHECK_PROMPT
 from openevolve.llm.claude_code import ClaudeCodeLLM
 from openevolve.llm.codex_app_server import CodexAppServerLLM
 from openevolve.llm.ensemble import LLMEnsemble
@@ -26,6 +27,12 @@ SESSION_ID = "b4e659f3-8586-4074-8458-bfcee0574ec3"
 # The thread the stand-in app-server makes
 THREAD_ID = "01a2344f-bceb-7700-a533-05158d979502"
 PARENT = "x = 1\n"
+# qcc's turn options: tries under the turn's directory, each answered beside it, and the
+# command that leaves one
+TRIES = {"turn_pending": "**/tries/*.py", "turn_pending_done": ".answer"}
+CHECK = "uv run qcc-try <file>"
+# A shell command that leaves an answered try, as `uv run qcc-try` does
+TRIED = "mkdir -p tries && touch tries/a.py tries/a.answer"
 FIRST = [{"role": "user", "content": "Write it."}]
 # An evaluator under which a program evaluates as SEED does unless it returns 2
 EVALUATOR = (
@@ -56,7 +63,7 @@ def turns(log):
     return [json.loads(line) for line in log.read_text().splitlines()]
 
 
-def claude_llm(claude_bin, base):
+def claude_llm(claude_bin, base, **fields):
     config = dict(
         name="opus",
         claude_bin=str(claude_bin),
@@ -67,7 +74,92 @@ def claude_llm(claude_bin, base):
         turn_directory=True,
         turn_program="program.py",
     )
-    return ClaudeCodeLLM(LLMModelConfig(**config))
+    return ClaudeCodeLLM(LLMModelConfig(**config, **fields))
+
+
+def codex_llm(codex_bin, base, **fields):
+    config = dict(
+        name="gpt-6.2-sol",
+        codex_bin=str(codex_bin),
+        retries=0,
+        timeout=30,
+        cwd=str(base),
+        turn_directory=True,
+        turn_program="program.py",
+    )
+    return CodexAppServerLLM(LLMModelConfig(**config, **fields))
+
+
+def test_a_claude_reply_without_a_try_is_sent_back_once_to_run_the_check(tmp_path):
+    """The reply of a turn that left no answered try gets TURN_CHECK_PROMPT in the same
+    session; the next reply is the request's, though it tried nothing either"""
+    claude_bin, log = claude(tmp_path, [{"events": ["tool_then_one"]}, {"events": ["two"]}])
+    model = claude_llm(claude_bin, workspace(tmp_path), turn_check=CHECK, **TRIES)
+
+    async def conversation():
+        with model.session():
+            return await model.generate_with_context("", FIRST, program=PARENT)
+
+    assert asyncio.run(conversation()) == "two"
+    first, second = messages(log)
+    assert second["text"] == TURN_CHECK_PROMPT.format(command=CHECK)
+    assert second["cwd"] == first["cwd"]
+
+
+def test_a_claude_reply_after_a_try_is_accepted_at_once(tmp_path):
+    claude_bin, log = claude(tmp_path, [{"events": ["tool_then_one"], "shell": TRIED}])
+    model = claude_llm(claude_bin, workspace(tmp_path), turn_check=CHECK, **TRIES)
+
+    assert asyncio.run(model.generate("p", program=PARENT)) == "one"
+    assert len(messages(log)) == 1
+
+
+def test_a_claude_session_is_sent_back_to_its_check_once(tmp_path):
+    """A retry of the same iteration that tries nothing either is accepted at once"""
+    claude_bin, log = claude(tmp_path, [{"events": ["two"]}])
+    model = claude_llm(claude_bin, workspace(tmp_path), turn_check=CHECK, **TRIES)
+
+    async def conversation():
+        with model.session():
+            reply = await model.generate_with_context("", FIRST, program=PARENT)
+            return await model.generate_with_context("", retry(reply), program=PARENT)
+
+    assert asyncio.run(conversation()) == "two"
+    assert [sent["text"] for sent in messages(log)] == [
+        "Write it.",
+        TURN_CHECK_PROMPT.format(command=CHECK),
+        "Fix it.",
+    ]
+
+
+def test_a_codex_reply_without_a_try_is_sent_back_once_to_run_the_check(tmp_path):
+    """The check prompt starts a new turn of the same thread, whose reply is the request's"""
+    codex_bin, log = codex(tmp_path, "codex", LOGGED_IN, [reply_turn("one"), reply_turn("two")])
+    model = codex_llm(codex_bin, workspace(tmp_path), turn_check=CHECK, **TRIES)
+
+    assert asyncio.run(model.generate("p", program=PARENT)) == "two"
+    first, second = turns(log)
+    assert second["text"] == TURN_CHECK_PROMPT.format(command=CHECK)
+    assert second["threadId"] == first["threadId"] == THREAD_ID
+    assert second["cwd"] == first["cwd"]
+
+
+def test_a_codex_reply_after_a_try_is_accepted_at_once(tmp_path):
+    codex_bin, log = codex(
+        tmp_path,
+        "codex",
+        LOGGED_IN,
+        [{"shell": TRIED, "notifications": reply_turn("one")}],
+    )
+    model = codex_llm(codex_bin, workspace(tmp_path), turn_check=CHECK, **TRIES)
+
+    assert asyncio.run(model.generate("p", program=PARENT)) == "one"
+    assert len(turns(log)) == 1
+
+
+def test_turn_check_needs_the_tries_it_looks_for():
+    with pytest.raises(ValueError, match="set turn_pending"):
+        ClaudeCodeLLM(LLMModelConfig(name="opus", turn_directory=True, turn_check=CHECK))
 
 
 def test_a_claude_retry_resumes_the_session_in_the_same_directory(tmp_path):
@@ -174,25 +266,17 @@ def test_a_codex_retry_resumes_its_thread_in_the_same_directory(tmp_path):
     assert sorted(path.name for path in base.iterdir()) == ["competition"]
 
 
-def test_an_iterations_retry_resumes_the_claude_session(tmp_path):
-    """A rewrite that evaluates as its parent is asked again (reject_unchanged_metrics):
-    the retry resumes the first turn's session in its directory, its rewrite is kept,
-    and the directory is gone after the run"""
-    base = workspace(tmp_path)
-    claude_bin, log = claude(
-        tmp_path,
-        [
-            {"events": ["two"], "shell": "touch notes.txt", "result": REWRITE},
-            {"events": ["two"], "result": REWRITE.replace("return 1", "return 2")},
-        ],
-    )
+def run_iteration(tmp_path, claude_bin, base, evaluation_retries, **turn_options):
+    """One rewrite iteration of `openevolve-run`, on the claude_code model `claude_bin`
+    with its turns under `base`, and its output directory"""
     (tmp_path / "seed.py").write_text(SEED)
     (tmp_path / "evaluator.py").write_text(EVALUATOR)
     config = {
         "random_seed": 42,
         "full_rewrite_probability": 1.0,
         "reject_unchanged_metrics": True,
-        "evaluation_retries": 1,
+        "code_check_retries": 0,
+        "evaluation_retries": evaluation_retries,
         "database": {"num_islands": 1},
         "evaluator": {"parallel_evaluations": 1, "timeout": 60, "cascade_evaluation": False},
         "llm": {
@@ -206,6 +290,7 @@ def test_an_iterations_retry_resumes_the_claude_session(tmp_path):
                     "claude_bin": str(claude_bin),
                     "cwd": str(base),
                     "turn_directory": True,
+                    **turn_options,
                 }
             ],
         },
@@ -230,9 +315,47 @@ def test_an_iterations_retry_resumes_the_claude_session(tmp_path):
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
+    return tmp_path / "out"
+
+
+def test_an_iterations_retry_resumes_the_claude_session(tmp_path):
+    """A rewrite that evaluates as its parent is asked again (reject_unchanged_metrics):
+    the retry resumes the first turn's session in its directory, its rewrite is kept,
+    and the directory is gone after the run"""
+    base = workspace(tmp_path)
+    claude_bin, log = claude(
+        tmp_path,
+        [
+            {"events": ["two"], "shell": "touch notes.txt", "result": REWRITE},
+            {"events": ["two"], "result": REWRITE.replace("return 1", "return 2")},
+        ],
+    )
+
+    run_iteration(tmp_path, claude_bin, base, evaluation_retries=1)
+
     first, second = messages(log)
     assert "--resume" not in first["argv"]
     assert second["argv"][-2:] == ["--resume", SESSION_ID]
     assert second["cwd"] == first["cwd"]
     assert "notes.txt" in second["listing"]
     assert sorted(path.name for path in base.iterdir()) == ["competition"]
+
+
+def test_sending_a_reply_back_to_its_check_spends_no_retry(tmp_path):
+    """With no code check or evaluation retries, an untried reply still goes back to run
+    the check once, and the rewrite it is answered with is the iteration's child"""
+    base = workspace(tmp_path)
+    claude_bin, log = claude(
+        tmp_path,
+        [
+            {"events": ["two"], "result": REWRITE},
+            {"events": ["two"], "result": REWRITE.replace("return 1", "return 2")},
+        ],
+    )
+
+    out = run_iteration(tmp_path, claude_bin, base, evaluation_retries=0, turn_check=CHECK, **TRIES)
+
+    first, second = messages(log)
+    assert second["text"] == TURN_CHECK_PROMPT.format(command=CHECK)
+    assert second["cwd"] == first["cwd"]
+    assert "return 2" in (out / "best" / "best_program.py").read_text()

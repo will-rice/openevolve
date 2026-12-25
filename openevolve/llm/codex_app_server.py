@@ -37,9 +37,10 @@ Notes:
   but not mutate the tree while generating a response. `sandbox: workspace-write`
   lets a turn write under its cwd alone (no network, no temporary directories),
   for tools that need a writable directory, such as `uv run`'s cache.
-- The turn options (`turn_directory`, `turn_program`, `turn_pending`) are
+- The turn options (`turn_directory`, `turn_program`, `turn_pending`, `turn_check`) are
   AgentTurnLLM's (llm/agent_turn.py), shared with the claude_code provider: a reply
-  sent while pending work runs starts a new turn of the thread.
+  sent while pending work runs, or once with none of it answered, starts a new turn of
+  the thread.
 - A request of an open session (AgentTurnLLM.session) after its first resumes the
   thread of the turn before (`thread/resume` with its threadId, which loads the thread
   from the rollout codex keeps on disk; ThreadResumeParams in `codex app-server
@@ -260,9 +261,10 @@ class CodexAppServerLLM(AgentTurnLLM):
                 return self.extend(cwd, timeout)
 
             response = self._collect_response(session, deadline, extend)
-            # A reply sent while its work runs is sent back until that work answers
-            while waiting := self.pending(cwd):
-                turn_params["input"] = [{"type": "text", "text": self.pending_prompt(waiting)}]
+            # A reply sent while its work runs is sent back until that work answers, and
+            # one with none of it answered, once (turn_check)
+            while (message := self.send_back(cwd)) is not None:
+                turn_params["input"] = [{"type": "text", "text": message}]
                 deadline = time.monotonic() + timeout
                 session.request("turn/start", turn_params, deadline)
                 response = self._collect_response(session, deadline, extend)

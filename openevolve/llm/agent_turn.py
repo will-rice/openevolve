@@ -16,6 +16,11 @@ AgentTurnLLM holds a turn's options and runs each request through them, with ret
   is beside it): the turn's deadline waits while any is pending, and a reply sent while
   one runs is answered with TURN_PENDING_PROMPT in the same conversation, until all have
   answered.
+- `turn_check: <command>`, with turn_pending, names the command that starts that work:
+  a reply from a session none of whose work has answered is answered once, in the same
+  conversation, with TURN_CHECK_PROMPT, and the reply to that is accepted. It is the
+  model's own, so it spends none of the worker's code_check_retries or
+  evaluation_retries.
 
 Requests made inside `session()` are one conversation of the CLI: the first starts its
 session (a claude session, a codex thread), and each later one, which must add the reply
@@ -43,7 +48,7 @@ from abc import abstractmethod
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple, Type, TypeVar
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Type, TypeVar
 
 from pydantic import BaseModel
 
@@ -60,6 +65,10 @@ TURN_PENDING_PROMPT = (
     "answer, the file ending in {done} beside it, read it, and then reply again, in the same "
     "format."
 )
+# Sent as a new turn of the same conversation, once a session, when a turn replies with none
+# of its work answered (turn_check): told to check with the command, Claude turns replied
+# untried all the same
+TURN_CHECK_PROMPT = "Run `{command}` on your changed program and reply after its answer."
 
 
 def _cfg_value(model_cfg: Any, attr: str, default: Any) -> Any:
@@ -196,6 +205,13 @@ class AgentTurnLLM(LLMInterface):
             raise ValueError("turn_pending and turn_pending_done go together")
         if self.turn_pending is not None and not self.turn_directory:
             raise ValueError("turn_pending looks in the turn's directory: set turn_directory")
+        # The command that starts that work, which a reply with none of it answered is sent
+        # back once a session to run (send_back)
+        self.turn_check = getattr(model_cfg, "turn_check", None)
+        if self.turn_check is not None and self.turn_pending is None:
+            raise ValueError("turn_check's work is turn_pending's: set turn_pending")
+        # The directories, one per session, whose reply was sent back to run turn_check
+        self.checks_sent: Set[str] = set()
         # turn_program's file as the latest turn left it; None if it removed the file
         self.last_turn_program: Optional[str] = None
         if self.turn_program is not None and not self.turn_directory:
@@ -400,7 +416,10 @@ class AgentTurnLLM(LLMInterface):
             for entry in base.iterdir():
                 if entry.is_symlink():
                     (Path(cwd) / entry.name).symlink_to(entry.resolve())
-            yield cwd
+            try:
+                yield cwd
+            finally:
+                self.checks_sent.discard(cwd)
 
     def pending(self, cwd: Optional[str]) -> List[str]:
         """The turn's pending work (turn_pending), relative to its directory"""
@@ -412,9 +431,25 @@ class AgentTurnLLM(LLMInterface):
             if not path.with_suffix(self.turn_pending_done).exists()
         )
 
-    def pending_prompt(self, waiting: List[str]) -> str:
-        """What a reply sent while `waiting` runs is answered with"""
-        return TURN_PENDING_PROMPT.format(pending=", ".join(waiting), done=self.turn_pending_done)
+    def send_back(self, cwd: Optional[str]) -> Optional[str]:
+        """What the turn's reply is answered with in the same conversation, or None to
+        accept it: TURN_PENDING_PROMPT while its work runs (turn_pending); then, once a
+        session, TURN_CHECK_PROMPT when none of its work has answered (turn_check)"""
+        waiting = self.pending(cwd)
+        if waiting:
+            return TURN_PENDING_PROMPT.format(
+                pending=", ".join(waiting), done=self.turn_pending_done
+            )
+        # Nothing pending: any work the turn left has its answer
+        if (
+            self.turn_check is None
+            or cwd in self.checks_sent
+            or any(Path(cwd).glob(self.turn_pending))
+        ):
+            return None
+        self.checks_sent.add(cwd)
+        logger.info(f"{self.name} replied with no answered {self.turn_pending}: sent back once")
+        return TURN_CHECK_PROMPT.format(command=self.turn_check)
 
     def extend(self, cwd: Optional[str], timeout: int) -> Optional[float]:
         """A new deadline while the turn's work is pending, or `timeout` after its latest
@@ -445,6 +480,6 @@ class AgentTurnLLM(LLMInterface):
         output's JSON with `output_schema`) and the CLI's id for its conversation. The turn
         continues the conversation `resume` names, or with None starts one, whose earlier
         messages are `history`'s (role, text). Until `timeout` passes without a reply, or
-        while `pending(cwd)` is not empty, the turn goes on (`extend`); a reply sent while
-        work is pending gets `pending_prompt` in the same conversation.
+        while `pending(cwd)` is not empty, the turn goes on (`extend`); a reply that
+        `send_back` answers gets its message in the same conversation.
         """

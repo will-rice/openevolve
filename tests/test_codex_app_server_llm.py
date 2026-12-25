@@ -277,6 +277,7 @@ def _make_cfg(**overrides):
         "turn_program": None,
         "turn_pending": None,
         "turn_pending_done": None,
+        "turn_check": None,
         "codex_bin": None,
         "init_client": None,
         "provider": None,
