@@ -121,7 +121,9 @@ class LLMModelConfig:
     turn_pending: Optional[str] = None
     turn_pending_done: Optional[str] = None
     # Codex app-server and Claude Code: the command a turn checks a program with before it
-    # replies, which a failed or unchanged evaluation's retry tells it to run on its fix
+    # replies, which a failed or unchanged evaluation's retry tells it to run on its fix.
+    # With turn_pending, whose work it starts: a reply from a session with none of that
+    # work answered is sent back once to run it, spending no retry
     turn_check: Optional[str] = None
 
     # The iterations this model serves: "diff" or "full_rewrite"; None serves both. An

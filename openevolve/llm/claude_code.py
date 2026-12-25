@@ -40,7 +40,8 @@ Notes:
   (claude 2.1.354).
 - The prompt goes to stdin as a stream-json user message, so its size is not bounded by
   Linux's 128 KiB argument limit, and stdin stays open: a reply sent while pending work
-  runs (turn_pending) is answered with another user message in the same conversation.
+  runs (turn_pending), or once with none of it answered (turn_check), is answered with
+  another user message in the same conversation.
   The turn options are AgentTurnLLM's (llm/agent_turn.py), shared with the
   codex_app_server provider.
 - Each stdout line is one stream-json event; a `result` event ends a turn. Its `result`
@@ -180,10 +181,11 @@ class ClaudeCodeLLM(AgentTurnLLM):
                 elif event["type"] == "result":
                     if event["is_error"]:
                         raise turn_error(event["result"], rate_limit, error)
-                    # A reply sent while its work runs is sent back until that work answers
-                    waiting = self.pending(cwd)
-                    if waiting:
-                        session.send(user_message(self.pending_prompt(waiting)))
+                    # A reply sent while its work runs is sent back until that work answers,
+                    # and one with none of it answered, once (turn_check)
+                    message = self.send_back(cwd)
+                    if message is not None:
+                        session.send(user_message(message))
                         deadline = time.monotonic() + timeout
                         continue
                     text = (
