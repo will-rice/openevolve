@@ -479,3 +479,16 @@ def test_a_run_credits_a_child_to_the_model_that_answered(tmp_path):
         if program["iteration_found"] == 1
     ]
     assert child["metadata"]["llm_model"] == "claude-opus-5-6 (answered by claude-opus-5-5)"
+
+
+def test_a_run_stopped_by_an_error_saves_its_checkpoint(tmp_path):
+    """Iteration 2's turn finds no login and the run stops (ProviderOutage): it still
+    saves checkpoint_1, so a resumed run does not redo iteration 1"""
+    claude_bin, _ = claude(
+        tmp_path, [{"events": ["two"], "result": rewrites(1)[0]}, {"events": ["not_logged_in"]}]
+    )
+
+    result, log_text = run(tmp_path, [claude_model(claude_bin)], 3)
+
+    assert result.returncode == 78, result.stdout + result.stderr
+    assert (tmp_path / "out" / "checkpoints" / "checkpoint_1").is_dir(), log_text
