@@ -111,7 +111,7 @@ class LLMModelConfig:
     # iteration sees what another wrote
     turn_directory: Optional[bool] = None
     # Codex app-server and Claude Code, with turn_directory: write each request's program
-    # (the worker's parent, or the child a rewrite's retry fixes) into the turn's
+    # (the worker's parent, or the child a retry fixes) into the turn's
     # directory under this name
     turn_program: Optional[str] = None
     # Codex app-server and Claude Code, with turn_program: also write the iteration's

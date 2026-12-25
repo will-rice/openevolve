@@ -8,6 +8,7 @@ claude 2.1.354), the codex_app_server models tests/fake_codex_app_server.py as t
 import asyncio
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -34,6 +35,10 @@ CHECK = "uv run qcc-try <file>"
 # A shell command that leaves an answered try, as `uv run qcc-try` does
 TRIED = "mkdir -p tries && touch tries/a.py tries/a.answer"
 FIRST = [{"role": "user", "content": "Write it."}]
+# A diff iteration of `openevolve-run` (run_iteration's options), and the program its
+# turns leave, which evaluates above SEED
+DIFF = {"full_rewrite_probability": 0.0}
+CHANGED = SEED.replace("return 0", "return 2")
 # An evaluator under which a program evaluates as SEED does unless it returns 2
 EVALUATOR = (
     "def evaluate(program_path):\n"
@@ -312,9 +317,21 @@ def test_a_codex_retry_resumes_its_thread_in_the_same_directory(tmp_path):
     assert sorted(path.name for path in base.iterdir()) == ["competition"]
 
 
-def run_iteration(tmp_path, claude_bin, base, evaluation_retries, **turn_options):
-    """One rewrite iteration of `openevolve-run`, on the claude_code model `claude_bin`
-    with its turns under `base`, and its output directory"""
+def claude_model(claude_bin, base, **turn_options):
+    """A run's claude_code model on `claude_bin`, with its turns under `base`"""
+    return {
+        "name": "opus",
+        "provider": "claude_code",
+        "claude_bin": str(claude_bin),
+        "cwd": str(base),
+        "turn_directory": True,
+        **turn_options,
+    }
+
+
+def run_iteration(tmp_path, model, **options):
+    """One iteration of `openevolve-run` on `model`, a rewrite unless `options`, top-level
+    config keys, say otherwise, and its output directory"""
     (tmp_path / "seed.py").write_text(SEED)
     (tmp_path / "evaluator.py").write_text(EVALUATOR)
     config = {
@@ -322,24 +339,11 @@ def run_iteration(tmp_path, claude_bin, base, evaluation_retries, **turn_options
         "full_rewrite_probability": 1.0,
         "reject_unchanged_metrics": True,
         "code_check_retries": 0,
-        "evaluation_retries": evaluation_retries,
+        "evaluation_retries": 0,
         "database": {"num_islands": 1},
         "evaluator": {"parallel_evaluations": 1, "timeout": 60, "cascade_evaluation": False},
-        "llm": {
-            "retries": 0,
-            "retry_delay": 0,
-            "timeout": 30,
-            "models": [
-                {
-                    "name": "opus",
-                    "provider": "claude_code",
-                    "claude_bin": str(claude_bin),
-                    "cwd": str(base),
-                    "turn_directory": True,
-                    **turn_options,
-                }
-            ],
-        },
+        "llm": {"retries": 0, "retry_delay": 0, "timeout": 30, "models": [model]},
+        **options,
     }
     (tmp_path / "config.yaml").write_text(json.dumps(config))
 
@@ -377,7 +381,7 @@ def test_an_iterations_retry_resumes_the_claude_session(tmp_path):
         ],
     )
 
-    run_iteration(tmp_path, claude_bin, base, evaluation_retries=1)
+    run_iteration(tmp_path, claude_model(claude_bin, base), evaluation_retries=1)
 
     first, second = messages(log)
     assert "--resume" not in first["argv"]
@@ -399,9 +403,105 @@ def test_sending_a_reply_back_to_its_check_spends_no_retry(tmp_path):
         ],
     )
 
-    out = run_iteration(tmp_path, claude_bin, base, evaluation_retries=0, turn_check=CHECK, **TRIES)
+    out = run_iteration(tmp_path, claude_model(claude_bin, base, turn_check=CHECK, **TRIES))
 
     first, second = messages(log)
     assert second["text"] == TURN_CHECK_PROMPT.format(command=CHECK)
     assert second["cwd"] == first["cwd"]
     assert "return 2" in (out / "best" / "best_program.py").read_text()
+
+
+def test_a_claude_diffs_program_is_the_file_its_turn_left(tmp_path):
+    """A structured diff on a turn_program model asks for no edits: the program evaluated
+    is program.py exactly as the turn left it, the program its turn could test"""
+    base = workspace(tmp_path)
+    claude_bin, log = claude(
+        tmp_path,
+        [
+            {
+                "events": ["structured"],
+                "shell": f"printf %s {shlex.quote(CHANGED)} > program.py",
+                "structured_output": {"explanation": "Return 2."},
+            }
+        ],
+    )
+
+    out = run_iteration(
+        tmp_path,
+        claude_model(claude_bin, base, turn_program="program.py", structured_output=True),
+        **DIFF,
+    )
+
+    (sent,) = messages(log)
+    schema = json.loads(sent["argv"][sent["argv"].index("--json-schema") + 1])
+    assert sorted(schema["properties"]) == ["explanation"]
+    assert (out / "best" / "best_program.py").read_text() == CHANGED
+
+
+def test_a_codex_diffs_program_is_the_file_its_turn_left(tmp_path):
+    """As a Claude diff's: the codex turn's reply is its explanation alone, and the
+    program evaluated is program.py as the turn left it"""
+    base = workspace(tmp_path)
+    codex_bin, log = codex(
+        tmp_path,
+        "codex",
+        LOGGED_IN,
+        [
+            {
+                "shell": f"printf %s {shlex.quote(CHANGED)} > program.py",
+                "notifications": reply_turn(json.dumps({"explanation": "Return 2."})),
+            }
+        ],
+    )
+    model = {
+        "name": "gpt-6.2-sol",
+        "provider": "codex_app_server",
+        "codex_bin": str(codex_bin),
+        "cwd": str(base),
+        "turn_directory": True,
+        "turn_program": "program.py",
+        "structured_output": True,
+    }
+
+    out = run_iteration(tmp_path, model, **DIFF)
+
+    assert len(turns(log)) == 1
+    assert (out / "best" / "best_program.py").read_text() == CHANGED
+
+
+def test_a_diff_file_changed_outside_its_blocks_is_sent_back_not_reverted(tmp_path):
+    """enforce_evolve_blocks does not revert a turn's file, which would evaluate a
+    program the turn never tested: the turn is asked again, from the file it left, and
+    its fixed file is the program evaluated"""
+    base = workspace(tmp_path)
+    outside = "import os\n" + CHANGED
+    claude_bin, log = claude(
+        tmp_path,
+        [
+            {
+                "events": ["structured"],
+                "shell": f"printf %s {shlex.quote(outside)} > program.py",
+                "structured_output": {"explanation": "Return 2."},
+            },
+            {
+                "events": ["structured"],
+                "shell": "cp program.py ../sent_back.py && "
+                f"printf %s {shlex.quote(CHANGED)} > program.py",
+                "structured_output": {"explanation": "Return 2, inside the block."},
+            },
+        ],
+    )
+
+    out = run_iteration(
+        tmp_path,
+        claude_model(claude_bin, base, turn_program="program.py", structured_output=True),
+        enforce_evolve_blocks=True,
+        code_check_retries=1,
+        **DIFF,
+    )
+
+    first, second = messages(log)
+    assert "outside the EVOLVE-BLOCK regions" in second["text"]
+    assert "program.py now holds the program your previous reply produced" in second["text"]
+    assert (base / "sent_back.py").read_text() == outside
+    assert (out / "best" / "best_program.py").read_text() == CHANGED

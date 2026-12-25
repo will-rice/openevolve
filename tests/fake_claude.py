@@ -6,7 +6,8 @@ on stdin, as `claude -p --input-format stream-json` does, and answers each with 
 events of a turn. <script> is JSON: {"turns": a list of turns, each {"events": names of
 recorded turns in fake_claude_events.json, whose events it writes in order,
 optionally "shell": a command it runs in its cwd first, as the model's shell would, and
-optionally "result": the text its result events carry in place of the recorded one}}.
+optionally "result": the text its result events carry in place of the recorded one, and
+optionally "structured_output": the object they carry in place of the recorded one}}.
 The n-th user message over every process run with the same <log> gets turns[n], the
 last turn once they run out. Each message appends to <log> a line of JSON with the
 arguments, the cwd, its listing, the message's text and its Unix time, so a test sees
@@ -46,6 +47,8 @@ def main() -> None:
             for event in EVENTS[name]:
                 if event["type"] == "result" and "result" in turn:
                     event = dict(event, result=turn["result"])
+                if event["type"] == "result" and "structured_output" in turn:
+                    event = dict(event, structured_output=turn["structured_output"])
                 print(json.dumps(event), flush=True)
 
 

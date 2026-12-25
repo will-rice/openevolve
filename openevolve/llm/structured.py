@@ -82,13 +82,14 @@ class RewriteReplyWithChangesDescription(RewriteReply):
 
 
 class FileRewriteReply(BaseModel):
-    """A full-rewrite reply whose program is the turn's program file as the model left it
-    (codex app-server's turn_program), not the reply's text: a program of hundreds of
-    thousands of characters is too long for a reply"""
+    """A full-rewrite or diff reply whose program is the turn's program file as the model
+    left it (codex app-server's turn_program), not the reply's text or edits: a program of
+    hundreds of thousands of characters is too long for a reply, and edits applied after
+    the turn are a program the turn did not test"""
 
     model_config = ConfigDict(extra="forbid")
 
-    explanation: str = Field(description="Your reasoning and what the rewrite changes.")
+    explanation: str = Field(description="Your reasoning and what your change to the program does.")
 
 
 class FileRewriteReplyWithChangesDescription(FileRewriteReply):
@@ -97,7 +98,7 @@ class FileRewriteReplyWithChangesDescription(FileRewriteReply):
     changes_description: str = Field(
         description=(
             "The whole updated Changes Description: the previous one revised to include this "
-            "rewrite, not only the new part. Must not be empty. Describe what the rewritten "
+            "change, not only the new part. Must not be empty. Describe what the changed "
             "program does differently; drop or rewrite items that no longer hold."
         )
     )

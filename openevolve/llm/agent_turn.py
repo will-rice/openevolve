@@ -9,8 +9,8 @@ AgentTurnLLM holds a turn's options and runs each request through them, with ret
   that holds a link to each of cwd's symbolic links and is removed after the session, so
   a turn writes where no other session looks.
 - `turn_program: <name>` also writes each request's program (the worker's parent, or the
-  child a rewrite's retry fixes, kwargs["program"]) there under that name, and reads it
-  back when the turn ends (`last_turn_program`): a full rewrite's program is that file.
+  child a retry fixes, kwargs["program"]) there under that name, and reads it back when
+  the turn ends (`last_turn_program`): a structured iteration's program is that file.
 - `turn_parent: <name>`, with turn_program, also writes the iteration's parent
   (kwargs["parent"]) there under that name, read-only, on every request, a retry's too,
   whose program is the child it fixes.

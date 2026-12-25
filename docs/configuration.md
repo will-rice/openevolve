@@ -131,11 +131,15 @@ override like the others (a `structured_full_rewrite_user.txt` in it replaces th
 one); the reply is stored as its JSON in prompt logs and the evolution trace.
 
 With a codex_app_server or claude_code model that sets `turn_program: <name>` (and `turn_directory: true`), a
-full rewrite's reply has no `code`: each turn's directory starts with the parent as that file,
-and the program is the file as the turn leaves it (`FileRewriteReply`), since a program of
-hundreds of thousands of characters is too long for a reply. A retry's turn, which continues
-the turn before it in the same directory, starts from the program it fixes; a diff's retry
-starts from the parent again, which its edits apply to. With `turn_parent: <name>`, every turn's
+reply has no `code` and no `edits`, a full rewrite's or a diff's: each turn's directory starts
+with the parent as that file, and the program is the file as the turn leaves it
+(`FileRewriteReply`), since a program of hundreds of thousands of characters is too long for a
+reply, and edits applied after the turn would be a program the turn never tested. The two kinds
+then differ only in what their templates ask for, so such a model's `user_template` should say
+the program is that file. A retry's turn, which continues the turn before it in the same
+directory, starts from the program it fixes. With `enforce_evolve_blocks`, a diff's file that
+changes code outside the EVOLVE-BLOCK regions it may change is sent back to the turn (a
+`code_check_retries` retry), not reverted. With `turn_parent: <name>`, every turn's
 directory also holds the iteration's parent, read-only, under that name, so a retry that
 starts from its child can still compare it with the parent.
 
