@@ -28,10 +28,16 @@ Notes:
   every other setting are the CLI's settings files', such as HOME/.claude/settings.json
   (https://code.claude.com/docs/en/settings).
 - The system message prefixes the prompt, as the codex_app_server provider sends it, so
-  Claude Code's own system prompt, which tells the model its tools, stays. Earlier
-  messages of the conversation (a retry's) go before the prompt as text under
-  HISTORY_HEADINGS: stream-json input takes only user messages, each of which starts a
-  turn of its own (claude 2.1.354).
+  Claude Code's own system prompt, which tells the model its tools, stays.
+- A request of an open session (AgentTurnLLM.session) after its first continues the
+  session of the turn before with `--resume <session_id>`, the `session_id` of that
+  turn's result, and sends its new message alone ("Continue conversations",
+  https://code.claude.com/docs/en/headless): the model keeps the files it read, the
+  commands it ran and their output. Claude Code keeps each session's transcript under
+  its config directory by default, which `--resume` reads. Outside a session, earlier
+  messages of the conversation go before the prompt as text under HISTORY_HEADINGS:
+  stream-json input takes only user messages, each of which starts a turn of its own
+  (claude 2.1.354).
 - The prompt goes to stdin as a stream-json user message, so its size is not bounded by
   Linux's 128 KiB argument limit, and stdin stays open: a reply sent while pending work
   runs (turn_pending) is answered with another user message in the same conversation.
@@ -54,7 +60,7 @@ import logging
 import subprocess
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from openevolve.llm.agent_turn import AgentTurnLLM, JsonLinesProcess, _cfg_value
 from openevolve.llm.base import ProviderOutage, UsageLimitError
@@ -107,7 +113,10 @@ class ClaudeCodeLLM(AgentTurnLLM):
             )
 
     def _build_command(
-        self, effort: Optional[str], output_schema: Optional[Dict[str, Any]]
+        self,
+        effort: Optional[str],
+        output_schema: Optional[Dict[str, Any]],
+        resume: Optional[str],
     ) -> List[str]:
         command = [
             self.claude_bin,
@@ -120,6 +129,8 @@ class ClaudeCodeLLM(AgentTurnLLM):
             command += ["--json-schema", json.dumps(output_schema)]
         if self.max_budget_usd is not None:
             command += ["--max-budget-usd", str(self.max_budget_usd)]
+        if resume is not None:
+            command += ["--resume", resume]
         return command
 
     def _run_turn(
@@ -130,14 +141,15 @@ class ClaudeCodeLLM(AgentTurnLLM):
         history: List[tuple],
         effort: Optional[str],
         cwd: Optional[str],
-    ) -> str:
+        resume: Optional[str],
+    ) -> Tuple[str, str]:
         if history:
             prompt = "\n\n".join(
                 [f"{HISTORY_HEADINGS[role]}\n\n{text}" for role, text in history]
                 + [f"{HISTORY_HEADINGS['prompt']}\n\n{prompt}"]
             )
         proc = subprocess.Popen(
-            self._build_command(effort, output_schema),
+            self._build_command(effort, output_schema, resume),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -187,7 +199,7 @@ class ClaudeCodeLLM(AgentTurnLLM):
                         f"claude turn on {self.model} completed in {event['num_turns']} model "
                         f"turns, {event['duration_ms'] / 1000:.0f} s"
                     )
-                    return text
+                    return text, event["session_id"]
         finally:
             session.close()
 

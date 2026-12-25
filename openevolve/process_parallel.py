@@ -373,7 +373,9 @@ def _run_iteration_worker(
         except ValueError as e:
             return SerializableResult(error=str(e), iteration=iteration, evolution_mode=modes[0])
         try:
-            result = _run_iteration(iteration, db_snapshot, parent_id, inspiration_ids, mode)
+            # A retry continues its agent turn's session, in the same directory
+            with _worker_llm_ensemble.conversation():
+                result = _run_iteration(iteration, db_snapshot, parent_id, inspiration_ids, mode)
         except UsageLimitError:
             continue
         # Recorded on failures too, so parse/compile failure rates can be compared per mode

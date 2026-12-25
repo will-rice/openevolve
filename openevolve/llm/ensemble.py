@@ -3,15 +3,17 @@ Model ensemble for LLMs
 """
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import math
 import random
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Dict, List, Optional, Tuple, Type, TypeVar
+from typing import Any, Awaitable, Dict, Iterator, List, Optional, Tuple, Type, TypeVar
 
 from openevolve.config import LLMModelConfig
+from openevolve.llm.agent_turn import AgentTurnLLM
 from openevolve.llm.base import LLMInterface, UsageLimitError
 from openevolve.llm.openai import OpenAILLM, ReplyT
 
@@ -164,6 +166,40 @@ class LLMEnsemble:
         # With round_robin selection, the index of the model each kind of iteration took
         # last (sample_index)
         self.last_index: Dict[Optional[str], int] = {}
+        # The open conversation's agent sessions, closed with it (conversation())
+        self._conversation: Optional[contextlib.ExitStack] = None
+
+    @contextlib.contextmanager
+    def conversation(self) -> Iterator[None]:
+        """Make the generate_with_context and generate_structured_with_context requests
+        until exit one conversation per model: an agent turn model's first request opens
+        its session (AgentTurnLLM.session), whose later requests continue the same agent
+        session in the same directory, and every session opened closes at exit, on an
+        exception too. Other models take each request's messages whole.
+
+        Raises:
+            RuntimeError: A conversation is already open
+        """
+        if self._conversation is not None:
+            raise RuntimeError("A conversation is already open")
+        with contextlib.ExitStack() as stack:
+            self._conversation = stack
+            try:
+                yield
+            finally:
+                self._conversation = None
+
+    def _conversing(self, index: int) -> LLMInterface:
+        """The model at `index`, in a session of the open conversation if it is an agent
+        turn model"""
+        model = self.models[index]
+        if (
+            self._conversation is not None
+            and isinstance(model, AgentTurnLLM)
+            and model.active_session is None
+        ):
+            self._conversation.enter_context(model.session())
+        return model
 
     async def generate(self, prompt: str, **kwargs) -> str:
         """Generate text using a randomly selected model based on weights"""
@@ -185,7 +221,7 @@ class LLMEnsemble:
         """Generate text using a system message and conversational context, with the model
         at `model_index` (from sample_index()) or, when None, one sampled now"""
         index = self.sample_index() if model_index is None else model_index
-        model = self.models[index]
+        model = self._conversing(index)
         res = await self._serve(
             index,
             model.generate_with_context(
@@ -206,7 +242,7 @@ class LLMEnsemble:
         """generate_with_context, returning the reply parsed into `output_type` by the
         model's structured output (llm.structured_output)"""
         index = self.sample_index() if model_index is None else model_index
-        model = self.models[index]
+        model = self._conversing(index)
         res = await self._serve(
             index,
             model.generate_structured_with_context(

@@ -133,8 +133,9 @@ one); the reply is stored as its JSON in prompt logs and the evolution trace.
 With a codex_app_server or claude_code model that sets `turn_program: <name>` (and `turn_directory: true`), a
 full rewrite's reply has no `code`: each turn's directory starts with the parent as that file,
 and the program is the file as the turn leaves it (`FileRewriteReply`), since a program of
-hundreds of thousands of characters is too long for a reply. A retry's turn starts from the
-program it fixes.
+hundreds of thousands of characters is too long for a reply. A retry's turn, which continues
+the turn before it in the same directory, starts from the program it fixes; a diff's retry
+starts from the parent again, which its edits apply to.
 
 It requires the OpenAI, codex_app_server or claude_code provider, no `manual_mode`, and an endpoint that
 supports JSON-schema response formats.

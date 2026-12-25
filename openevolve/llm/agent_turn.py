@@ -5,17 +5,24 @@ turn, run in a directory, that may start work it must wait for.
 AgentTurnLLM holds a turn's options and runs each request through them, with retries:
 
 - `cwd`: the directory turns start in (the process's when unset).
-- `turn_directory: true` runs each turn in a new temporary directory under cwd that holds
-  a link to each of cwd's symbolic links and is removed after the turn, so a turn writes
-  where no other turn looks.
-- `turn_program: <name>` also writes the request's program (the worker's parent,
-  kwargs["program"]) there under that name, and reads it back when the turn ends
-  (`last_turn_program`): a full rewrite's program is that file.
+- `turn_directory: true` runs each session (below) in a new temporary directory under cwd
+  that holds a link to each of cwd's symbolic links and is removed after the session, so
+  a turn writes where no other session looks.
+- `turn_program: <name>` also writes each request's program (the worker's parent, or the
+  child a rewrite's retry fixes, kwargs["program"]) there under that name, and reads it
+  back when the turn ends (`last_turn_program`): a full rewrite's program is that file.
 - `turn_pending: <glob>` with `turn_pending_done: <suffix>` names work a turn starts that
   it must wait for (files under its directory, each done when the file with that suffix
   is beside it): the turn's deadline waits while any is pending, and a reply sent while
   one runs is answered with TURN_PENDING_PROMPT in the same conversation, until all have
   answered.
+
+Requests made inside `session()` are one conversation of the CLI: the first starts its
+session (a claude session, a codex thread), and each later one, which must add the reply
+before it and one new user message, continues that session with its new message alone,
+in the same directory, so a retry keeps what the turns before it read, ran and wrote.
+The directory is removed when the session closes. Outside a session, every request is
+a session of its own, its earlier messages sent as text.
 
 A subclass runs the turn itself (`_run_turn`). UsageLimitError and ProviderOutage are
 never retried: another turn only meets the same limit or outage.
@@ -34,8 +41,9 @@ import threading
 import time
 from abc import abstractmethod
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Type, TypeVar
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Type, TypeVar
 
 from pydantic import BaseModel
 
@@ -149,6 +157,17 @@ class JsonLinesProcess:
                 pass
 
 
+@dataclass
+class AgentSession:
+    """An open AgentTurnLLM.session: the directory its turns run in, and once a turn of it
+    answered, the CLI's id for its conversation and how many messages that turn's request
+    held"""
+
+    cwd: Optional[str]
+    id: Optional[str] = None
+    messages: int = 0
+
+
 class AgentTurnLLM(LLMInterface):
     """An LLM whose every request is one agent turn, in a directory of the turn options'
     choosing (see the module docstring)
@@ -181,6 +200,8 @@ class AgentTurnLLM(LLMInterface):
         self.last_turn_program: Optional[str] = None
         if self.turn_program is not None and not self.turn_directory:
             raise ValueError("turn_program writes into the turn's directory: set turn_directory")
+        # The session requests continue, while one is open (session())
+        self.active_session: Optional[AgentSession] = None
 
     async def generate(self, prompt: str, **kwargs) -> str:
         sys_msg = kwargs.pop("system_message", self.system_message) or ""
@@ -217,6 +238,23 @@ class AgentTurnLLM(LLMInterface):
     def _validate_effort(self, effort: Optional[str]) -> None:
         """Raise ValueError for a reasoning effort the CLI does not take"""
 
+    @contextlib.contextmanager
+    def session(self) -> Iterator[None]:
+        """Make the requests until exit one conversation in one directory (see the module
+        docstring); the directory is removed at exit, on an exception too
+
+        Raises:
+            RuntimeError: A session is already open
+        """
+        if self.active_session is not None:
+            raise RuntimeError(f"A {self.name} session is already open")
+        with self._turn_cwd() as cwd:
+            self.active_session = AgentSession(cwd)
+            try:
+                yield
+            finally:
+                self.active_session = None
+
     async def _generate(
         self,
         system_message: str,
@@ -227,10 +265,14 @@ class AgentTurnLLM(LLMInterface):
         """One turn with retries; its final message's text
 
         The last message is the turn's input, earlier ones its history (assistant replies
-        included); the system message prefixes the first message.
+        included); the system message prefixes the first message. In a session whose
+        conversation has begun, the history is the CLI's own, and the turn sends the last
+        message alone.
 
         Raises:
-            ValueError: The last message is not the user's, or a message has another role
+            ValueError: The last message is not the user's, a message has another role, or
+                in a session, the messages are not its last request's, that request's
+                reply and one new message
         """
         if messages[-1]["role"] != "user":
             raise ValueError(
@@ -247,6 +289,16 @@ class AgentTurnLLM(LLMInterface):
             texts[0] = f"{system_message}\n\n{texts[0]}"
         history = [(m["role"], text) for m, text in zip(messages[:-1], texts[:-1])]
         prompt = texts[-1]
+        session = self.active_session
+        # The CLI's conversation this turn continues, which holds the history already
+        resume = None if session is None else session.id
+        if resume is not None:
+            if len(messages) != session.messages + 2 or messages[-2]["role"] != "assistant":
+                raise ValueError(
+                    f"A {self.name} session's request is its last request's messages, that "
+                    "request's reply and one new user message"
+                )
+            history = []
 
         timeout = kwargs.get("timeout", self.timeout)
         # A request's own effort, as llm/openai.py takes one, over the model's
@@ -262,11 +314,11 @@ class AgentTurnLLM(LLMInterface):
         loop = asyncio.get_event_loop()
         for attempt in range(retries + 1):
             try:
-                return await asyncio.wait_for(
+                response, conversation = await asyncio.wait_for(
                     loop.run_in_executor(
                         None,
                         lambda: self._turn(
-                            prompt, timeout, output_schema, history, effort, program
+                            prompt, timeout, output_schema, history, effort, program, session
                         ),
                     ),
                     # With turn_pending, the turn's own deadline waits for its pending work
@@ -297,6 +349,10 @@ class AgentTurnLLM(LLMInterface):
                 else:
                     logger.error(f"All {retries + 1} attempts failed with error: {e}")
                     raise
+            else:
+                if session is not None:
+                    session.id, session.messages = conversation, len(messages)
+                return response
 
     def _turn(
         self,
@@ -306,20 +362,36 @@ class AgentTurnLLM(LLMInterface):
         history: List[tuple],
         effort: Optional[str],
         program: Optional[str],
-    ) -> str:
-        """The turn in its directory (turn_directory); keeps the program it left"""
-        with self._turn_cwd(program) as cwd:
-            response = self._run_turn(prompt, timeout, output_schema, history, effort, cwd)
+        session: Optional[AgentSession],
+    ) -> Tuple[str, str]:
+        """The turn in its directory, the session's or else a new one (turn_directory),
+        continuing the session's conversation once it has begun; keeps the program it
+        left. Its final message's text and the CLI's id for its conversation"""
+        with contextlib.ExitStack() as stack:
+            cwd = stack.enter_context(self._turn_cwd()) if session is None else session.cwd
+            # The request's program as a file, for the model to edit and run; in a session,
+            # over what the turn before left
+            if self.turn_program is not None:
+                (Path(cwd) / self.turn_program).write_text(program)
+            response, conversation = self._run_turn(
+                prompt,
+                timeout,
+                output_schema,
+                history,
+                effort,
+                cwd,
+                None if session is None else session.id,
+            )
             if self.turn_program is not None:
                 left = Path(cwd) / self.turn_program
                 self.last_turn_program = left.read_text() if left.is_file() else None
-            return response
+            return response, conversation
 
     @contextlib.contextmanager
-    def _turn_cwd(self, program: Optional[str]) -> Iterator[Optional[str]]:
-        """The directory the turn runs in: with turn_directory, a new one under cwd holding
-        a link to each of its symbolic links, so the turn sees the same inputs and nothing a
-        turn before it wrote, and the request's program as turn_program; else cwd"""
+    def _turn_cwd(self) -> Iterator[Optional[str]]:
+        """The directory turns run in: with turn_directory, a new one under cwd holding a
+        link to each of its symbolic links, so its turns see the same inputs and nothing
+        another session wrote; else cwd"""
         if not self.turn_directory:
             yield self.cwd
             return
@@ -328,9 +400,6 @@ class AgentTurnLLM(LLMInterface):
             for entry in base.iterdir():
                 if entry.is_symlink():
                     (Path(cwd) / entry.name).symlink_to(entry.resolve())
-            # The request's program as a file, for the model to edit and run
-            if self.turn_program is not None and program is not None:
-                (Path(cwd) / self.turn_program).write_text(program)
             yield cwd
 
     def pending(self, cwd: Optional[str]) -> List[str]:
@@ -370,10 +439,12 @@ class AgentTurnLLM(LLMInterface):
         history: List[tuple],
         effort: Optional[str],
         cwd: Optional[str],
-    ) -> str:
+        resume: Optional[str],
+    ) -> Tuple[str, str]:
         """Run one turn in `cwd` and return its final message's text (the structured
-        output's JSON with `output_schema`). `history` is the (role, text) of each earlier
-        message. Until `timeout` passes without a reply, or while `pending(cwd)` is not
-        empty, the turn goes on (`extend`); a reply sent while work is pending gets
-        `pending_prompt` in the same conversation.
+        output's JSON with `output_schema`) and the CLI's id for its conversation. The turn
+        continues the conversation `resume` names, or with None starts one, whose earlier
+        messages are `history`'s (role, text). Until `timeout` passes without a reply, or
+        while `pending(cwd)` is not empty, the turn goes on (`extend`); a reply sent while
+        work is pending gets `pending_prompt` in the same conversation.
         """
