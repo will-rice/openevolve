@@ -38,7 +38,7 @@ class TestCodexShutdown(unittest.TestCase):
                         def _start_session(self, cwd):
                             return session
 
-                    OnSession()._run_turn("test", 0.05, None, (), None, None)
+                    OnSession()._run_turn("test", 0.05, None, (), None, None, None)
                 else:
                     session.close()
             except BaseException as error:

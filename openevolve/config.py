@@ -105,12 +105,14 @@ class LLMModelConfig:
     claude_bin: Optional[str] = None
     cwd: Optional[str] = None
     sandbox: Optional[str] = None
-    # Codex app-server and Claude Code (llm/agent_turn.py): run each turn in a new
-    # temporary directory under `cwd` (or the process's), holding a link to each of its
-    # symbolic links and removed after the turn, so no turn sees what another wrote
+    # Codex app-server and Claude Code (llm/agent_turn.py): run each iteration's turns,
+    # its retries' included, in a new temporary directory under `cwd` (or the process's),
+    # holding a link to each of its symbolic links and removed after the iteration, so no
+    # iteration sees what another wrote
     turn_directory: Optional[bool] = None
-    # Codex app-server and Claude Code, with turn_directory: write the request's program
-    # (the worker's parent) into the turn's directory under this name
+    # Codex app-server and Claude Code, with turn_directory: write each request's program
+    # (the worker's parent, or the child a rewrite's retry fixes) into the turn's
+    # directory under this name
     turn_program: Optional[str] = None
     # Codex app-server and Claude Code, with turn_directory: work a turn starts that it
     # must wait for, a glob under its directory, each done when the file with suffix

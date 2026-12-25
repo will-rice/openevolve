@@ -40,6 +40,12 @@ Notes:
 - The turn options (`turn_directory`, `turn_program`, `turn_pending`) are
   AgentTurnLLM's (llm/agent_turn.py), shared with the claude_code provider: a reply
   sent while pending work runs starts a new turn of the thread.
+- A request of an open session (AgentTurnLLM.session) after its first resumes the
+  thread of the turn before (`thread/resume` with its threadId, which loads the thread
+  from the rollout codex keeps on disk; ThreadResumeParams in `codex app-server
+  generate-json-schema`) and starts its new message as a turn of it, so the model keeps
+  what that thread read and ran. Outside a session, earlier messages are injected into a
+  new thread (`thread/inject_items`).
 - A turn that meets the account's usage limit (the `error` notification's
   `codexErrorInfo` "usageLimitExceeded") raises UsageLimitError at once, with the reset
   codex's message names (None when it names none), never retried: another turn only
@@ -54,7 +60,7 @@ import re
 import subprocess
 import time
 from datetime import datetime, timedelta
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from openevolve.llm.agent_turn import AgentTurnLLM, JsonLinesProcess, _cfg_value
 from openevolve.llm.base import ProviderOutage, UsageLimitError
@@ -194,7 +200,8 @@ class CodexAppServerLLM(AgentTurnLLM):
         history: Sequence[tuple],
         effort: Optional[str],
         cwd: Optional[str],
-    ) -> str:
+        resume: Optional[str],
+    ) -> Tuple[str, str]:
         deadline = time.monotonic() + timeout
         session = self._start_session(cwd)
         try:
@@ -213,7 +220,12 @@ class CodexAppServerLLM(AgentTurnLLM):
             }
             if cwd:
                 thread_params["cwd"] = cwd
-            thread_result = session.request("thread/start", thread_params, deadline)
+            if resume is None:
+                thread_result = session.request("thread/start", thread_params, deadline)
+            else:
+                thread_result = session.request(
+                    "thread/resume", {**thread_params, "threadId": resume}, deadline
+                )
             thread_id = (thread_result or {}).get("thread", {}).get("id")
             if not thread_id:
                 raise RuntimeError(f"codex app-server returned no thread id: {thread_result}")
@@ -254,7 +266,7 @@ class CodexAppServerLLM(AgentTurnLLM):
                 deadline = time.monotonic() + timeout
                 session.request("turn/start", turn_params, deadline)
                 response = self._collect_response(session, deadline, extend)
-            return response
+            return response, thread_id
         finally:
             session.close()
 
