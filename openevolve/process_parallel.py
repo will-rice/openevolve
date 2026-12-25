@@ -3,6 +3,7 @@ Process-based parallel controller for true parallelism
 """
 
 import asyncio
+import difflib
 import logging
 import math
 import multiprocessing as mp
@@ -48,7 +49,7 @@ CODE_CHECK_RETRY_REWRITE = (
     "Give the whole rewritten program again{changes_description}, fixing the reported problems."
 )
 CODE_CHECK_RETRY_CHANGES_DESCRIPTION = " and the whole updated changes description"
-# What a retry asks of a full rewrite whose program is the turn's file (turn_program)
+# What a retry asks of an iteration whose program is the turn's file (turn_program)
 CODE_CHECK_RETRY_FILE = (
     "{name} now holds the program your previous reply produced: fix the reported problems "
     "there, since your program is {name} as you leave it, and give your explanation"
@@ -92,6 +93,13 @@ CHANGES_DESCRIPTION_UNCHANGED = (
 EDITS_OUTSIDE_BLOCKS = (
     "every edit changed code outside the EVOLVE-BLOCK regions this request may change "
     "({blocks}), so none of them applies. Make your change inside those regions."
+)
+# The same for a diff whose program is the turn's file (turn_program): the file is sent
+# back, never reverted, since a reverted file is a program the turn did not test
+FILE_OUTSIDE_BLOCKS = (
+    "{name} changes code outside the EVOLVE-BLOCK regions this request may change "
+    "({blocks}). Put that code back as the parent has it and keep your change inside "
+    "those regions."
 )
 # Sent, in the same conversation, after a reply whose program evaluated exactly as its
 # parent (reject_unchanged_metrics). It counts toward evaluation_retries.
@@ -553,17 +561,18 @@ def _run_iteration(
 
         import uuid
 
-        # A structured full rewrite with a model whose turn leaves the program as a file
-        # (codex app-server's turn_program) takes the program from that file
+        # A structured iteration with a model whose turn leaves the program as a file
+        # (codex app-server's turn_program) takes the program from that file, a diff's too:
+        # the program evaluated is the one the turn could test
         turn_program = _worker_llm_ensemble.models_cfg[model_index].turn_program
-        file_rewrite = structured_output and not diff_based and turn_program is not None
+        file_program = structured_output and turn_program is not None
         # What a retry (failed code check or evaluation) asks the model to send again
         changes_description = (
             CODE_CHECK_RETRY_CHANGES_DESCRIPTION
             if _worker_config.prompt.programs_as_changes_description
             else ""
         )
-        if file_rewrite:
+        if file_program:
             redo = CODE_CHECK_RETRY_FILE.format(
                 name=turn_program, changes_description=changes_description
             )
@@ -596,7 +605,7 @@ def _run_iteration(
                         RewriteReplyWithChangesDescription,
                     )
 
-                    if file_rewrite:
+                    if file_program:
                         output_type = (
                             FileRewriteReplyWithChangesDescription
                             if _worker_config.prompt.programs_as_changes_description
@@ -652,7 +661,42 @@ def _run_iteration(
                 return _reject(error="LLM returned None response")
 
             # Parse response based on evolution mode
-            if diff_based:
+            if file_program:
+                child_code = _worker_llm_ensemble.last_turn_program
+                if child_code is None:
+                    return _reject(error=f"The turn left no {turn_program}")
+                if not child_code:
+                    return _reject(error=f"The turn left {turn_program} empty")
+                if child_code == parent.code:
+                    return _reject(
+                        error=(
+                            "Diff did not change the parent program"
+                            if diff_based
+                            else "Rewrite is identical to the parent program"
+                        )
+                    )
+                if _worker_config.prompt.programs_as_changes_description:
+                    child_changes_desc = reply.changes_description
+                if diff_based:
+                    from openevolve.utils.code_utils import format_diff_summary
+
+                    # The turn's changes as the replaced and replacing lines of each hunk
+                    parent_lines = parent.code.splitlines()
+                    child_lines = child_code.splitlines()
+                    changes_summary = format_diff_summary(
+                        [
+                            ("\n".join(parent_lines[i1:i2]), "\n".join(child_lines[j1:j2]))
+                            for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
+                                None, parent_lines, child_lines, autojunk=False
+                            ).get_opcodes()
+                            if tag != "equal"
+                        ],
+                        max_line_len=_worker_config.prompt.diff_summary_max_line_len,
+                        max_lines=_worker_config.prompt.diff_summary_max_lines,
+                    )
+                else:
+                    changes_summary = "Full rewrite"
+            elif diff_based:
                 from openevolve.utils.code_utils import (
                     apply_diff_blocks,
                     diff_block_text,
@@ -725,13 +769,7 @@ def _run_iteration(
                         max_lines=_worker_config.prompt.diff_summary_max_lines,
                     )
             else:
-                if file_rewrite:
-                    new_code = _worker_llm_ensemble.last_turn_program
-                    if new_code is None:
-                        return _reject(error=f"The turn left no {turn_program}")
-                    if _worker_config.prompt.programs_as_changes_description:
-                        child_changes_desc = reply.changes_description
-                elif structured_output:
+                if structured_output:
                     new_code = reply.code
                     if _worker_config.prompt.programs_as_changes_description:
                         child_changes_desc = reply.changes_description
@@ -779,7 +817,16 @@ def _run_iteration(
                     enforced_code = enforce_evolve_blocks(parent.code, child_code, editable_blocks)
                 except ValueError as exc:
                     return _reject(error=str(exc))
-                if enforced_code != child_code:
+                if enforced_code != child_code and file_program:
+                    reply_problem = FILE_OUTSIDE_BLOCKS.format(
+                        name=turn_program,
+                        blocks=", ".join(editable_blocks) if editable_blocks else "all",
+                    )
+                    reply_error = (
+                        f"{turn_program} changed code outside the EVOLVE-BLOCK regions"
+                        + (f" named {editable_blocks}" if editable_blocks else "")
+                    )
+                elif enforced_code != child_code:
                     logger.info(
                         f"Iteration {iteration}: reverted edits outside the EVOLVE-BLOCK regions"
                     )
@@ -864,7 +911,7 @@ def _run_iteration(
                         keep=EVALUATION_RETRY_KEEP, check=check, redo=redo
                     )
             # The retry's turn starts from the program it fixes, not the parent
-            if file_rewrite:
+            if file_program:
                 request_kwargs["program"] = child_code
             # Appended, so the earlier turns stay a stable prefix for the provider's cache
             messages = messages + [
