@@ -127,18 +127,22 @@ def evaluated_outcome(
     child_metrics: Dict[str, Any],
     parent_metrics: Dict[str, Any],
     feature_dimensions: List[str],
+    comparison: str,
 ) -> str:
     """An evaluated child's outcome, as its parent's attempts show it (previous_attempts)
 
     The child's metrics and its fitness against its parent's, both in full: the prompt's
-    scores are rounded to four places, which can show a tie as a gain."""
+    scores are rounded to four places, which can show a tie as a gain. Then `comparison`,
+    what the evaluation file's compare says changed from the parent's artifacts to the
+    child's (Evaluator.compare_artifacts), when it says anything."""
     child = get_fitness_score(child_metrics, feature_dimensions)
     parent = get_fitness_score(parent_metrics, feature_dimensions)
     side = "above" if child > parent else "below" if child < parent else "the same as"
-    return (
+    outcome = (
         f"Evaluated: {format_metrics_safe(child_metrics)}. Its fitness, {child!r}, is "
         f"{side} its parent's, {parent!r}."
     )
+    return f"{outcome} {comparison}" if comparison else outcome
 
 
 def failed_outcome(artifacts: Dict[str, Any]) -> str:
@@ -1054,6 +1058,13 @@ def _run_iteration(
                     child_metrics,
                     parent.metrics,
                     _worker_config.database.feature_dimensions,
+                    # Nothing to compare when either program kept no artifacts, or the
+                    # parent's were left out of the snapshot (max_snapshot_artifacts)
+                    (
+                        _worker_evaluator.compare_artifacts(artifacts, parent_artifacts)
+                        if artifacts and parent_artifacts
+                        else ""
+                    ),
                 )
             ),
         )

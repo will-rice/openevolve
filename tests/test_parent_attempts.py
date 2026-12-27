@@ -194,20 +194,106 @@ def test_a_rejected_attempt_reaches_the_next_prompt_from_its_parent(tmp_path):
     assert attempts and {attempt["model"] for attempt in attempts} == {"stub-model"}
 
 
+COMPARING_EVALUATOR_CODE = """
+from openevolve.evaluation_result import EvaluationResult
+
+def evaluate(program_path):
+    with open(program_path) as f:
+        size = len(f.read())
+    return EvaluationResult(metrics={"combined_score": size / 1000}, artifacts={"size": str(size)})
+
+def compare(child_artifacts, parent_artifacts):
+    return f"Its size went from {parent_artifacts['size']} to {child_artifacts['size']}."
+"""
+
+
+def test_an_evaluated_attempt_shows_the_evaluation_files_comparison(tmp_path):
+    """A run end to end: each child's score differs from its parent's, so it is kept, and
+    its outcome in the parent's attempts ends with what compare said of its artifacts
+    against the parent's"""
+    server = http.server.HTTPServer(("127.0.0.1", 0), _StructuredReplyHandler)
+    _StructuredReplyHandler.prompts = []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    initial = "# EVOLVE-BLOCK-START\ndef f():\n    return 0\n# EVOLVE-BLOCK-END\n"
+    try:
+        program_file = tmp_path / "initial_program.py"
+        program_file.write_text(initial)
+        eval_file = tmp_path / "evaluator.py"
+        eval_file.write_text(COMPARING_EVALUATOR_CODE)
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            "llm:\n"
+            f"  api_base: http://127.0.0.1:{server.server_port}/v1\n"
+            "  primary_model: stub-model\n"
+            "  structured_output: true\n"
+            "  retries: 0\n"
+            "  timeout: 30\n"
+            "prompt:\n"
+            "  previous_attempts: parent\n"
+            "database:\n"
+            "  num_islands: 1\n"
+            "evaluator:\n"
+            "  parallel_evaluations: 1\n"
+            "checkpoint_interval: 2\n"
+        )
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "openevolve.cli",
+                str(program_file),
+                str(eval_file),
+                "--config",
+                str(config_file),
+                "--iterations",
+                "2",
+                "--output",
+                str(tmp_path / "out"),
+            ],
+            cwd=REPO_ROOT,
+            env={**os.environ, "OPENAI_API_KEY": "test-key-for-unit-tests"},
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    (checkpoint,) = (tmp_path / "out" / "checkpoints").glob("checkpoint_*")
+    outcomes = [
+        attempt["outcome"]
+        for path in (checkpoint / "programs").glob("*.json")
+        for attempt in json.loads(path.read_text()).get("attempts", [])
+    ]
+    assert outcomes, result.stdout + result.stderr
+    # The first child adds "  # 1" (5 characters) to the initial program
+    expected = f"Its size went from {len(initial)} to {len(initial) + 5}."
+    assert any(outcome.endswith(expected) for outcome in outcomes), outcomes
+
+
 def test_an_evaluated_outcome_tells_a_tie_from_a_gain_at_full_precision():
     tie = evaluated_outcome(
         {"combined_score": 34.54823411896233, "qubits": 36.0},
         {"combined_score": 34.54823411896233, "qubits": 36.0},
         ["qubits"],
+        "",
     )
     assert "Evaluated: combined_score=34.5482" in tie
     assert tie.endswith(
         "Its fitness, 34.54823411896233, is the same as its parent's, 34.54823411896233."
     )
-    gain = evaluated_outcome({"combined_score": 34.5483}, {"combined_score": 34.5482}, [])
+    gain = evaluated_outcome({"combined_score": 34.5483}, {"combined_score": 34.5482}, [], "")
     assert gain.endswith("Its fitness, 34.5483, is above its parent's, 34.5482.")
-    loss = evaluated_outcome({"combined_score": 1.0}, {"combined_score": 2.0}, [])
+    loss = evaluated_outcome({"combined_score": 1.0}, {"combined_score": 2.0}, [], "")
     assert "is below its parent's" in loss
+
+
+def test_an_evaluated_outcome_ends_with_the_artifacts_comparison():
+    outcome = evaluated_outcome(
+        {"combined_score": 1.0}, {"combined_score": 2.0}, [], "Region a: 5 to 3."
+    )
+    assert outcome.endswith("is below its parent's, 2.0. Region a: 5 to 3.")
 
 
 def test_a_failed_outcome_is_one_plain_line_cut_at_a_space():

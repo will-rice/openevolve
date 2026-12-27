@@ -152,6 +152,8 @@ class Evaluator:
                 if self.check_function is not None
                 else {}
             )
+            # Optional compare(child_artifacts, parent_artifacts) that compare_artifacts runs
+            self.compare_function = getattr(module, "compare", None)
             has_cascade_stages = bool(
                 self.config.cascade_evaluation and hasattr(module, "evaluate_stage1")
             )
@@ -595,6 +597,25 @@ class Evaluator:
             return self.check_function(temp_file_path, **self._check_kwargs)
         finally:
             os.unlink(temp_file_path)
+
+    def compare_artifacts(
+        self, child_artifacts: Dict[str, Any], parent_artifacts: Dict[str, Any]
+    ) -> str:
+        """
+        Run the evaluation file's optional compare(child_artifacts, parent_artifacts)
+
+        Args:
+            child_artifacts: An evaluated child's artifacts
+            parent_artifacts: Its parent's artifacts
+
+        Returns:
+            "" when the evaluation file defines no compare, otherwise what compare says
+            changed from the parent's artifacts to the child's, which the child's outcome
+            in its parent's attempts gives after its metrics (previous_attempts="parent")
+        """
+        if self.compare_function is None:
+            return ""
+        return self.compare_function(child_artifacts, parent_artifacts)
 
     def _process_evaluation_result(self, result: Any) -> EvaluationResult:
         """

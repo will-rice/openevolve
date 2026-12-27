@@ -267,6 +267,13 @@ evaluator through environment variables. (Note: custom top-level keys in
   the same `code_check_retries`: a changes description left empty or as the
   parent's (`programs_as_changes_description`), or a diff whose edits all fall
   outside the editable EVOLVE-BLOCKs (`enforce_evolve_blocks`).
+- An evaluation file may also define `compare(child_artifacts, parent_artifacts)`,
+  returning what changed from the parent's artifacts to an evaluated child's (or
+  `""`). Under `prompt.previous_attempts: parent`, the child's outcome in its
+  parent's attempts ("Evaluated: <metrics>. Its fitness ...") ends with that text,
+  so later prompts from the parent show where each attempt moved its costs, which
+  metrics alone don't. It runs only when both programs have artifacts and the
+  parent's are in the worker's snapshot (`database.max_snapshot_artifacts`).
 - `evaluation_retries` (default 0) does the same for a child whose evaluation
   failed (`utils.metrics_utils.is_failed_evaluation`): the evaluation's artifacts
   (for example a traceback in `stderr`), rendered as prompts render artifacts, go
