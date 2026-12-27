@@ -57,3 +57,31 @@ def check(program_path):
         )
         with self.assertRaisesRegex(ValueError, "'check'.*weight"):
             self._create_evaluator(eval_file, evaluator_args={"weight": 2.0})
+
+
+class TestEvaluatorCompare(EvaluatorArgsTestBase):
+    """compare_artifacts runs the evaluation file's optional compare()"""
+
+    def test_compare_reads_the_child_and_parent_artifacts(self):
+        eval_file = self._write_eval_file(
+            """
+def evaluate(program_path):
+    return {"score": 1.0}
+
+def compare(child_artifacts, parent_artifacts):
+    return f"size {parent_artifacts['size']} to {child_artifacts['size']}"
+"""
+        )
+        evaluator = self._create_evaluator(eval_file)
+        self.assertEqual(evaluator.compare_artifacts({"size": "3"}, {"size": "5"}), "size 5 to 3")
+
+    def test_without_compare_nothing_is_compared(self):
+        eval_file = self._write_eval_file(
+            """
+def evaluate(program_path):
+    return {"score": 1.0}
+"""
+        )
+        evaluator = self._create_evaluator(eval_file)
+        self.assertIsNone(evaluator.compare_function)
+        self.assertEqual(evaluator.compare_artifacts({"size": "3"}, {"size": "5"}), "")
